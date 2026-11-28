@@ -1,3 +1,4 @@
+> v28 (2026-11-28): 모핑 도구 `morph_mesh.py` (같은 메시로 보어/바깥지름/길이/팔 폭 변형), 모델 INP 의 INNER/OUTER(rp_node/sw) 세트 사용, 자동 헥사 얇은 판 요소 다듬기 - `수정내역_v28.md` 참고
 > v27.7 (2026-11-28): 자동 헥사에서 얇은 고무층(LHS bushing 코어 둘레 1 mm)이 빠지던 문제 수정, 이전에 빠진 채 저장된 메시는 자동으로 다시 메시 - `수정내역_v27.md` 끝 참고
 > v27.6 (2026-11-28): SolidMap 이 실패했을 때 저장되는 형상뿐인 .hm 을 `<모델>_SolidMap_geometry_only.hm` 으로 이름 변경, 헥사 메시 보는 법을 로그에 표시 - `수정내역_v27.md` 끝 참고
 > v27.5 (2026-11-28): 모델 메시가 끝나면 그 모델의 Abaqus 해석을 바로 시작 (다른 모델 메시와 동시에), 메시가 있는 모델 먼저, `auto_out/progress.txt` 진행 상황, 같은 조건으로 실패한 자동 헥사는 다시 시도 안 함, 지난 실행이 중간에 끊겼으면 알림 - `수정내역_v27.md` 끝 참고
@@ -51,6 +52,7 @@ CAD(.stp 등) ──► HyperMesh 배치 (YL_HEX_V6_PURE_2mm.tcl = 연구실 헥
 | `config_abaqus_smoketest.json` | HyperMesh 없이 Abaqus·ODB 추출만 점검하는 4 Job 설정 |
 | `check_env.py`, `run_all.bat` | 환경 점검, 실행용 배치 파일 |
 | `collect_logs.py` | 실행 후 점검용 파일만 zip 으로 묶음 (ODB 제외, 이 파일만 보내면 됨) |
+| `morph_mesh.py`, `core/morph.py` | 템플릿 헥사 메시 모핑 (절점/요소 번호 그대로 설계 변형 메시 생성, 모핑 학습 데이터용) |
 | `check_inp.py` | INP 검사 (Abaqus/HyperMesh 가 읽을 수 있는지), HyperMesh 오류 줄 번호의 내용 보기, 예전 INP 의 지수 표기 숫자 고치기 (`--fix`) |
 | `hypermesh/YL_HEX/YL_HEX_V6_PURE_2mm.tcl` | 연구실 헥사 메시 원본 (**기본 메시 엔진**, HyperMesh 에서 단독 실행도 가능) |
 | `core/yl_hex.py` | 헥사 메시 실행 래퍼 (설정 창 없이 hmbatch 로 '헥사 + 3D' 실행, 결과 판정) |

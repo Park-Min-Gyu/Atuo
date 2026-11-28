@@ -54,6 +54,7 @@ class Mesh:
     family: str                     # tet4 / tet10 / hex8
     src_elsets: dict = field(default_factory=dict)
     log: list = field(default_factory=list)
+    nsets: dict = field(default_factory=dict)      # [v28] INP 의 *NSET (이름 대문자 -> 절점 번호 목록)
 
     def note(self, msg):
         self.log.append(msg)
@@ -83,6 +84,8 @@ def read_inp_mesh(path: str | Path, keep_elsets: list[str] | None = None) -> Mes
     path = Path(path)
     nodes: dict[int, tuple] = {}
     elems: list[tuple[int, str, list[int], str]] = []
+    nsets: dict[str, list] = {}
+    cur = {"set": "", "gen": False}
 
     def parse_file(p: Path):
         lines = p.read_text(encoding="utf-8", errors="ignore").splitlines()
@@ -98,7 +101,12 @@ def read_inp_mesh(path: str | Path, keep_elsets: list[str] | None = None) -> Mes
             if line.startswith("*"):
                 kw, prm = _kw_params(line)
                 mode = None
-                if kw == "NODE" and "OUTPUT" not in kw:
+                if kw == "NSET" and prm.get("NSET"):
+                    mode = "nset"
+                    cur["set"] = prm["NSET"].strip().upper()
+                    cur["gen"] = "GENERATE" in prm
+                    nsets.setdefault(cur["set"], [])
+                elif kw == "NODE" and "OUTPUT" not in kw:
                     mode = "node"
                 elif kw == "ELEMENT":
                     etype = prm.get("TYPE", "").upper()
@@ -115,6 +123,19 @@ def read_inp_mesh(path: str | Path, keep_elsets: list[str] | None = None) -> Mes
                     ip = (p.parent / inc) if not Path(inc).is_absolute() else Path(inc)
                     if ip.exists():
                         parse_file(ip)
+                continue
+            if mode == "nset":
+                toks = [x.strip() for x in line.split(",") if x.strip() != ""]
+                if cur["gen"] and len(toks) >= 2:
+                    a, b = int(float(toks[0])), int(float(toks[1]))
+                    st = int(float(toks[2])) if len(toks) > 2 else 1
+                    nsets[cur["set"]].extend(range(a, b + 1, max(st, 1)))
+                else:
+                    for t in toks:
+                        try:
+                            nsets[cur["set"]].append(int(float(t)))
+                        except ValueError:
+                            nsets[cur["set"]].append(t.upper())     # 다른 세트 이름 (나중에 펼침)
                 continue
             if mode == "node":
                 v = [x for x in line.split(",") if x.strip() != ""]
@@ -164,6 +185,15 @@ def read_inp_mesh(path: str | Path, keep_elsets: list[str] | None = None) -> Mes
         src_elsets.setdefault(e[3], 0)
         src_elsets[e[3]] += 1
     m = Mesh(node_ids, xyz, elem_ids, conn, fam, src_elsets)
+    # 세트 안의 세트 이름 펼치기 (한 단계면 충분 : rp_node -> INNER 같은 별칭)
+    for k, v in nsets.items():
+        out = []
+        for t in v:
+            if isinstance(t, str):
+                out.extend(x for x in nsets.get(t, []) if not isinstance(x, str))
+            else:
+                out.append(t)
+        m.nsets[k] = out
     n_orphan = len(nodes) - len(used)
     m.note(f"read {path.name}: nodes={len(used)} (unused {n_orphan} dropped), elems={len(elems)} ({fam}), elsets={src_elsets}")
     return m

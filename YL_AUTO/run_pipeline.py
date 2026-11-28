@@ -31,6 +31,8 @@ import traceback
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
+import numpy as np
+
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
@@ -472,6 +474,32 @@ def _check_written_inputs(run_dir: Path, tag: str, job_inps: list) -> dict:
             "n_nodes": reps[0]["n_nodes"], "n_elems": reps[0]["n_elems"], "n_steps": reps[0]["n_steps"]}
 
 
+def _sets_from_model_inp(mesh, sets, tag):
+    """[v28] 모델 INP 에 INNER/OUTER (또는 연구실 이름 rp_node/sw) 절점 세트가 있으면 자동 판별 대신 그것을 쓴다.
+    모핑으로 만든 형상들이 템플릿과 똑같은 경계조건 절점을 쓰게 하려는 것 (자동 판별은 형상마다 몇 개씩 달라질 수 있음).
+    현장에서 받은 INP 의 rp_node/sw 세트도 그대로 쓰게 된다. 스웨징 방향은 반경 방향."""
+    ns = getattr(mesh, "nsets", {}) or {}
+    pair = next(((a, b) for a, b in (("INNER", "OUTER"), ("RP_NODE", "SW")) if ns.get(a) and ns.get(b)), None)
+    if pair is None:
+        return False
+    idx = {int(n): i for i, n in enumerate(mesh.node_ids)}
+    inner = np.array(sorted({idx[n] for n in ns[pair[0]] if n in idx}), dtype=np.int64)
+    outer = np.array(sorted({idx[n] for n in ns[pair[1]] if n in idx}), dtype=np.int64)
+    if len(inner) < 3 or len(outer) < 3 or np.intersect1d(inner, outer).size:
+        log(f"[{tag}] 모델 INP 의 세트 {pair} 를 쓸 수 없어 자동 판별 결과를 씀 (절점 수 {len(inner)}/{len(outer)} 또는 겹침)")
+        return False
+    xo = mesh.xyz[outer]
+    r = np.maximum(np.hypot(xo[:, 0], xo[:, 2]), 1e-12)
+    auto_n = (len(sets.inner), len(sets.outer))
+    sets.inner, sets.outer = inner, outer
+    sets.outer_dir = np.c_[xo[:, 0] / r, xo[:, 2] / r]
+    sets.info.update({"inner_nodes": int(len(inner)), "outer_nodes": int(len(outer)), "swage_direction": "radial",
+                      "sets_source": f"model INP ({pair[0]}/{pair[1]})", "auto_sets_nodes": list(auto_n)})
+    log(f"[{tag}] INNER/OUTER 를 모델 INP 의 세트 {pair[0]}/{pair[1]} 로 사용 ({len(inner)}/{len(outer)} 절점, "
+        f"자동 판별이었다면 {auto_n[0]}/{auto_n[1]})")
+    return True
+
+
 def stage_build(cfg, m, es, tag, tag_dir, mat, dialect):
     gcfg = dict(cfg.get("geometry", {}))
     gcfg.update({k: v for k, v in m.items() if k in ("axis", "center", "inner_tol_mm", "outer_tol_mm",
@@ -518,6 +546,8 @@ def stage_build(cfg, m, es, tag, tag_dir, mat, dialect):
                                              gcfg.get("outer_tol_mm", 0.5), gcfg.get("inner_r_max"),
                                              gcfg.get("outer_r_min"), gcfg.get("inner_mode", "connected"),
                                              float(gcfg.get("connect_rmax_frac", 0.6)))
+    if gcfg.get("sets_from_inp", True):
+        _sets_from_model_inp(mesh, sets, tag)
     q = inp_mesh.tet_quality(mesh)
     feats = inp_mesh.geometry_features(mesh, sets)
     run_dir = tag_dir / "run"
@@ -932,7 +962,8 @@ def _run_task(kind, tag, *args):
     stages = args[-2]
     with _RUN_LOCK:
         _RUN_STATE["running"] += 1
-    progress(tag, run="Abaqus 실행 중" if "run" in stages else "ODB 추출 중")
+    sname = "Abaqus" if kind == "combined" or args[1] == "abaqus" else "CalculiX"   # 통합 Job 은 Abaqus 전용
+    progress(tag, run=f"{sname} 실행 중" if "run" in stages else "결과 추출 중")
     log(f"[{tag}] 해석 시작 ({'통합 Job' if kind == 'combined' else args[3]['job']})")
     try:
         job, st = stage_run_combined(*args) if kind == "combined" else stage_run_one(*args)
@@ -964,7 +995,8 @@ def submit_runs(ex, cfg, solver, work, info, stages, force) -> list:
         _RUN_STATE["queued"] += len(calls)
     # 진행 상황/로그를 먼저 쓰고 넣는다 (작업 스레드가 바로 시작하면 '실행 중' 을 덮어쓰지 않게)
     progress(tag, run="해석 대기 (앞 해석이 끝나면 시작)" if busy or waiting > 0 else "해석 시작 준비")
-    log(f"[{tag}] 해석을 대기열에 넣음 -> Abaqus 가 비는 대로 시작 (다음 모델 메시와 동시에 진행)")
+    sname = "Abaqus" if solver == "abaqus" else "CalculiX"
+    log(f"[{tag}] 해석을 대기열에 넣음 -> {sname} 가 비는 대로 시작 (다음 모델 메시와 동시에 진행)")
     return [ex.submit(_run_task, kind, tag, *args) for kind, args in calls]
 
 

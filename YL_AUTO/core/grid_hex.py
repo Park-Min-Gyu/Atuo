@@ -104,6 +104,21 @@ def hex_sj(x, c):
     return hex_sj_coords(x[c])
 
 
+def hex_shape_coords(P):
+    """[v28] 모양 지표 (꼭짓점 Jacobian 의 역 조건수) : 정육면체 1, 납작한 판일수록 0 에 가까움 (가로세로 비 10 이면 약 0.2).
+    scaled Jacobian 은 각도만 보고 두께는 안 봐서 얇은 판 요소(경계층)를 못 잡는다 -> 이 지표로 보완"""
+    out = np.full(len(P), np.inf)
+    for k, (a, b, d) in enumerate(_SJ_NB):
+        p = P[:, k]
+        e1, e2, e3 = P[:, a] - p, P[:, b] - p, P[:, d] - p
+        c23, c31, c12 = np.cross(e2, e3), np.cross(e3, e1), np.cross(e1, e2)
+        det = np.einsum("ij,ij->i", e1, c23)
+        fa = np.sqrt((e1 * e1).sum(1) + (e2 * e2).sum(1) + (e3 * e3).sum(1))
+        fb = np.sqrt((c23 * c23).sum(1) + (c31 * c31).sum(1) + (c12 * c12).sum(1))
+        out = np.minimum(out, 3.0 * det / np.maximum(fa * fb, 1e-300))
+    return out
+
+
 def hex_volume(x, c):
     """hex8 부피 (5 개 사면체 합 - 계산용일 뿐 요소는 헥사)"""
     v = 0.0
@@ -1831,7 +1846,8 @@ def _batches(nodes, ptr, ne):
     return out
 
 
-def _improve_batch(X, conn, nodes, ptr, ne, h, bnd, surf, Lap=None, deg=None, offs=None, dmax=0.0):
+def _improve_batch(X, conn, nodes, ptr, ne, h, bnd, surf, Lap=None, deg=None, offs=None, dmax=0.0, metric="sj",
+                   sj_cap=0.35):
     """같은 요소를 공유하지 않는 절점 묶음을 한꺼번에 국부 최적화 (단조 개선 : 좋아질 때만 이동)"""
     cnt = ptr[nodes + 1] - ptr[nodes]
     inc_node = np.repeat(np.arange(len(nodes)), cnt)
@@ -1850,12 +1866,26 @@ def _improve_batch(X, conn, nodes, ptr, ne, h, bnd, surf, Lap=None, deg=None, of
     el_len = np.linalg.norm(Pe[:, [1, 2, 3, 0, 5, 6, 7, 4, 4, 5, 6, 7]] - Pe[:, [0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3]], axis=2).mean(1)
     Ln = np.bincount(inc_node, weights=el_len, minlength=len(nodes)) / np.maximum(cnt, 1)
 
+    if metric == "shape":
+        # [v28] 모양 단계 : 주변 요소의 scaled Jacobian 은 min(지금 최소, sj_cap) 아래로 내려가지 않게 막고 모양 지표를 올림
+        v0 = hex_sj_coords(Pe)
+        sj_floor = np.full(len(nodes), np.inf)
+        np.minimum.at(sj_floor, inc_node, v0)
+        sj_floor = np.minimum(sj_floor, sj_cap) - 1e-9
+
     def qual(Pc):
         # 목적 (최대화) : 뒤집힌 요소를 가장 먼저 펴고, 그다음 나쁜 요소를 올리고, 다른 요소는 망치지 않게
         Pe[rows, slot] = Pc[inc_node]
         v = hex_sj_coords(Pe)
         mn = np.full(len(nodes), np.inf)
         np.minimum.at(mn, inc_node, v)
+        if metric == "shape":
+            sh = hex_shape_coords(Pe)
+            smn = np.full(len(nodes), np.inf)
+            np.minimum.at(smn, inc_node, sh)
+            q = np.bincount(inc_node, weights=np.minimum(sh, 0.5), minlength=len(nodes)) + 2.0 * smn
+            q[mn < sj_floor] = -np.inf
+            return q
         tot = np.bincount(inc_node, weights=np.minimum(v, 0.3) + 3.0 * np.minimum(v, 0.0), minlength=len(nodes))
         q = tot + mn
         if is_o.any():
@@ -1947,6 +1977,44 @@ def optimize_bad(X, conn, free, bnd, h, thr=0.3, passes=5, log=None, offs=None, 
     return X
 
 
+def optimize_shape(X, conn, bnd, h, thr=0.3, passes=3, log=None):
+    """[v28] 마지막 다듬기 : 얇은 판 요소(모양 지표 < thr)의 절점을 옮겨 두께를 늘린다.
+    겉면 절점은 CAD 면/모서리선 위에서만, scaled Jacobian 은 min(지금, 0.35) 아래로 안 내려감 (단조 개선)."""
+    ptr, ne = _node_elems(conn, len(X))
+    surf = np.zeros(len(X), bool)
+    curve = np.zeros(len(X), bool)
+    corner = np.zeros(len(X), bool)
+    isB = np.zeros(len(X), bool)
+    if bnd is not None:
+        isB[bnd.B] = True
+        surf[bnd.B[bnd.cls[bnd.B] == 0]] = True
+        curve[bnd.B[bnd.cls[bnd.B] == 1]] = True
+        corner[bnd.B[bnd.cls[bnd.B] == 2]] = True
+    Lap, _ = _adjacency(conn[:, np.array(HEX_EDGES).ravel()].reshape(-1, 2), len(X))
+    deg = np.asarray(Lap.sum(1)).ravel()
+    for ps in range(passes):
+        sh = hex_shape_coords(X[conn])
+        bad = np.nonzero(sh < thr)[0]
+        if not len(bad):
+            break
+        nodes = np.unique(conn[bad])
+        nodes = nodes[~corner[nodes]]
+        if not len(nodes):
+            break
+        gain = 0.0
+        for b in _batches(nodes, ptr, ne):
+            X, g = _improve_batch(X, conn, b, ptr, ne, h, bnd, surf, Lap, deg, None, 0.0, metric="shape")
+            gain += g
+        if log:
+            sh = hex_shape_coords(X[conn])
+            sj = hex_sj(X, conn)
+            log(f"   모양 다듬기 {ps + 1}: 모양 지표 {thr} 미만 {int((sh < thr).sum())}개 (최소 {sh.min():.3f}), "
+                f"최소 SJ {sj.min():.3f}")
+        if gain < 1e-6:
+            break
+    return X
+
+
 # ---------------------------------------------------------------------------
 # 8) 한 번의 시도 / 전체
 # ---------------------------------------------------------------------------
@@ -1959,6 +2027,10 @@ def local_thickness(XB, nB):
     return np.where(opp, d, np.inf).min(axis=1)
 
 
+class SameAttempt(Exception):
+    """[v28] 이 시도가 다른 시도와 결과가 같아서 건너뜀"""
+
+
 def _fit(X, conn, quads, qn, SQ, CQ, corners, h, opts, log=None):
     """공통 : 패치별 경계층 -> 겉면을 CAD 로 -> 경계층 절점 배치 -> 평활화 -> 펴기 -> 국부 최적화"""
     lab = assign_labels(X, quads, qn, SQ)
@@ -1967,6 +2039,25 @@ def _fit(X, conn, quads, qn, SQ, CQ, corners, h, opts, log=None):
     else:
         lab = np.zeros(len(lab), np.int64)
         order = [0]
+    skipped = []
+    if opts.get("pillow_mode", "all") == "auto" and opts.get("features", True):
+        # [v28] 기둥 칸 겉면이 이미 CAD 면 위에 있는 패치(축 방향으로 모양이 같은 옆면, 축에 수직인 끝면)는 경계층을 넣지 않는다.
+        #       경계층은 계단 모양을 CAD 에 맞추려고 넣는 것인데, 이미 맞는 면에 넣으면 얇은 판 요소만 생긴다
+        #       (예: 1 mm 보어 고무층이 0.2~0.3 mm 4 겹으로 쪼개짐).
+        tol = float(opts.get("conform_tol", 0.06)) * h
+        _, Dn, _ = SQ.closest(X[quads].reshape(-1, 3), k=8, patch=np.repeat(lab, 4))
+        qc = X[quads].mean(axis=1)
+        _, Dc, TIc = SQ.closest(qc, k=8, patch=lab)
+        cosn = np.einsum("ij,ij->i", SQ.nrm[TIc], qn)
+        conf = (np.maximum(Dn.reshape(-1, 4).max(1), Dc) <= tol) & (cosn >= 0.97)
+        for p in order:
+            if conf[lab == p].all():
+                skipped.append(p)
+        order = [p for p in order if p not in skipped]
+        if not skipped:
+            raise SameAttempt("경계층을 생략할 패치가 없음 (다음 시도와 같음)")
+        if log:
+            log(f"   경계층 : 패치 {len(order)}개에만 넣음 (이미 CAD 면에 맞는 패치 {len(skipped)}개는 생략)")
     n0 = len(X)
     # 계단면 절점마다 붙은 칸 모서리의 최소 길이 (경계층 두께가 이보다 충분히 작아야 칸이 안 뒤집힘)
     Ec = conn[:, np.array(HEX_EDGES).ravel()].reshape(-1, 2)
@@ -2066,7 +2157,7 @@ def boundary_curvature(X, B, nrmB, bnd):
 def _result(X, conn, quads, bnd, n_cells, added, dropped, bad_rays, att):
     sj = hex_sj(X, conn)
     vol = hex_volume(X, conn)
-    return {"X": X, "conn": conn, "quads": quads, "sj": sj, "sj_min": float(sj.min()),
+    return {"X": X, "conn": conn, "quads": quads, "sj": sj, "sj_min": float(sj.min()), "bnd": bnd,
             "n_cells": n_cells, "n_pillow": len(conn) - n_cells, "added": added, "dropped": dropped,
             "bad_rays": bad_rays, "vol": float(vol.sum()), "att": att,
             "n_feat_nodes": int((bnd.cls == 1).sum()), "n_corner_nodes": int((bnd.cls == 2).sum()),
@@ -2102,7 +2193,9 @@ def _attempt_sweep(S, SQ, CQ, corners, ax, planes, h, att, opts, regions, walls=
     sel, added, dropped = clean_columns(frac >= att["thr"], frac, X2, Q2)
     X, conn, quads, qn = build_columns(sel, X2, Q2, znodes, ax)
     n_cells = len(conn)
-    X, conn, quads, bnd = _fit(X, conn, quads, qn, SQ, CQ, corners, h, opts, opts.get('_log'))
+    o2 = dict(opts)
+    o2["pillow_mode"] = att.get("pillow", "all")
+    X, conn, quads, bnd = _fit(X, conn, quads, qn, SQ, CQ, corners, h, o2, opts.get('_log'))
     r = _result(X, conn, quads, bnd, n_cells, added, dropped, bad_rays, att)
     r["n_quad2d"] = int(len(Q2))
     return r
@@ -2254,6 +2347,11 @@ def mesh(src, out_inp, h=2.0, opts=None, log=print, png=None) -> dict:
         attempts += [("cart", {"shift": 0.0, "thr": 0.5}), ("cart", {"shift": 0.5, "thr": 0.5}),
                      ("cart", {"shift": 0.0, "thr": 0.6}), ("cart", {"shift": 0.5, "thr": 0.4})]
     attempts = attempts[:int(opts["max_attempts"])]
+    if regions and opts.get("selective_pillow", True):
+        # [v28] 먼저 '필요한 패치에만 경계층' 으로 시도 (이미 CAD 면에 맞는 옆면/끝면에는 얇은 판 요소를 만들지 않음).
+        #       품질이 안 나오면 예전 시도(모든 패치에 경계층)로 넘어간다. max_attempts 와 별개로 2 번 더함
+        attempts = [("sweep", {"thr": 0.5, "s2": f2, "pillow": "auto"}),
+                    ("sweep", {"thr": 0.5, "s2": 0.75 * f2, "pillow": "auto"})] + attempts
     cad_vol = S["volume"]
 
     def lost(r):
@@ -2281,6 +2379,10 @@ def mesh(src, out_inp, h=2.0, opts=None, log=print, png=None) -> dict:
                 r = _attempt_sweep(S, SQa, CQa, ca, ax, planes, h, att, opts, regions, walls)
             else:
                 r = _attempt_cart(S, SQ, CQ, corners, ax, ctr, planes, h, att, opts)
+        except SameAttempt as e:
+            log(f"시도 {k + 1} 건너뜀 ({e})")
+            tried.append({"kind": kind, **att, "skipped": str(e)})
+            continue
         except Exception as e:
             log(f"시도 {k + 1} ({kind} {att}) 실패: {type(e).__name__}: {e}")
             tried.append({"kind": kind, **att, "error": str(e)[:200]})
@@ -2300,6 +2402,19 @@ def mesh(src, out_inp, h=2.0, opts=None, log=print, png=None) -> dict:
             break
     if best is None:
         raise RuntimeError("모든 헥사 시도가 실패: " + "; ".join(str(t.get("error", "")) for t in tried))
+    if opts.get("shape_opt", True) and best["sj_min"] > opts["sj_fail"] and best.get("bnd") is not None:
+        # [v28] 고른 메시의 얇은 판 요소 다듬기 (비틀림은 나빠지지 않게)
+        ts = time.time()
+        sh0 = hex_shape_coords(best["X"][best["conn"]])
+        Xs = optimize_shape(best["X"].copy(), best["conn"], best["bnd"], h, thr=float(opts.get("shape_thr", 0.3)),
+                            passes=int(opts.get("shape_passes", 3)), log=log)
+        sj_s = hex_sj(Xs, best["conn"])
+        if sj_s.min() >= min(best["sj_min"], 0.35) - 1e-6:
+            sh1 = hex_shape_coords(Xs[best["conn"]])
+            log(f"모양 다듬기: 모양 지표 0.3 미만 {int((sh0 < 0.3).sum())} -> {int((sh1 < 0.3).sum())}개, "
+                f"최소 SJ {best['sj_min']:.3f} -> {sj_s.min():.3f} ({time.time() - ts:.1f}s)")
+            best["X"], best["sj"], best["sj_min"] = Xs, sj_s, float(sj_s.min())
+            best["vol"] = float(hex_volume(Xs, best["conn"]).sum())
     X, conn, sj = best["X"], best["conn"], best["sj"]
     vol = best["vol"]
     cad_vol = S["volume"]
