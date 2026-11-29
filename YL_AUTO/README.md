@@ -52,6 +52,7 @@ CAD(.stp 등) ──► HyperMesh 배치 (YL_HEX_V6_PURE_2mm.tcl = 연구실 헥
 | `config_abaqus_smoketest.json` | HyperMesh 없이 Abaqus·ODB 추출만 점검하는 4 Job 설정 |
 | `check_env.py`, `run_all.bat` | 환경 점검, 실행용 배치 파일 |
 | `collect_logs.py` | 실행 후 점검용 파일만 zip 으로 묶음 (ODB 제외, 이 파일만 보내면 됨) |
+| `run_morph_demo.bat`, `morph_table.py` | 모핑 한 번에 해 보기 (템플릿 INP 끌어다 놓기 -> 변형 메시 -> 해석 -> 형상별 강성 표) |
 | `morph_mesh.py`, `core/morph.py` | 템플릿 헥사 메시 모핑 (절점/요소 번호 그대로 설계 변형 메시 생성, 모핑 학습 데이터용) |
 | `check_inp.py` | INP 검사 (Abaqus/HyperMesh 가 읽을 수 있는지), HyperMesh 오류 줄 번호의 내용 보기, 예전 INP 의 지수 표기 숫자 고치기 (`--fix`) |
 | `hypermesh/YL_HEX/YL_HEX_V6_PURE_2mm.tcl` | 연구실 헥사 메시 원본 (**기본 메시 엔진**, HyperMesh 에서 단독 실행도 가능) |

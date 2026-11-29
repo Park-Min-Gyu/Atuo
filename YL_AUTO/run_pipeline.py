@@ -1068,8 +1068,19 @@ def main():
     ap.add_argument("--stage", default="all", help="all 또는 mesh,build,run,extract,report 중 콤마 구분")
     ap.add_argument("--only", default="", help="모델 이름(콤마 구분)만 실행")
     ap.add_argument("--force", action="store_true")
+    # [v28.2] 모핑 시험처럼 따로 돌릴 때 : config 를 고치지 않고 모델 폴더 / 결과 폴더 / 스웨징 값만 바꿈
+    ap.add_argument("--models", default="", help="모델 폴더 (그 안의 *.inp, *.stp 등). config 의 models 대신")
+    ap.add_argument("--work", default="", help="결과 폴더. config 의 work_dir 대신")
+    ap.add_argument("--swage", default="", help="스웨징 값 mm 콤마 구분 (예: 0 또는 0,1,-1). config 의 swaging_mm 대신")
     a = ap.parse_args()
     cfg = load_config(Path(a.config))
+    if a.models:
+        cfg["models"] = []
+        cfg["models_glob"] = str(Path(a.models) / "*")
+    if a.work:
+        cfg["work_dir"] = a.work
+    if a.swage:
+        cfg["swaging_mm"] = [float(v) for v in a.swage.split(",") if v.strip()]
     stages = STAGES if a.stage == "all" else [s.strip() for s in a.stage.split(",")]
     solver = cfg.get("solver", "abaqus").lower()
     dialect = "abaqus" if solver == "abaqus" else "ccx"
