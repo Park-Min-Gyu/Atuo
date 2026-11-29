@@ -871,6 +871,30 @@ _RUN_LOCK = threading.Lock()
 _RUN_STATE = {"fail_shown": 0, "queued": 0, "running": 0, "done": 0}
 
 
+DISK_WARN_GB = 30.0     # [v28.1] 이보다 적으면 시작할 때 경고 (모델 1 개 ODB 가 3~4 GB)
+DISK_STOP_GB = 8.0      # 이보다 적으면 Abaqus 를 시작하지 않음 (해석 중 디스크가 차면 Abaqus 가 중간에 죽음)
+
+
+def free_gb(path: Path) -> float:
+    try:
+        return shutil.disk_usage(str(path)).free / 1024 ** 3
+    except OSError:
+        return float("inf")
+
+
+def check_disk(work: Path):
+    gb = free_gb(work)
+    drive = Path(work).resolve().anchor or str(work)
+    if gb < DISK_STOP_GB:
+        log(f"[주의] {drive} 남은 공간 {gb:.1f} GB -> 해석(ODB 쓰기)을 할 수 없습니다. 이 드라이브를 비우거나 "
+            f"YL_AUTO 폴더를 공간이 넉넉한 드라이브로 옮겨서 실행하세요 (모델 1 개에 ODB 3~4 GB)")
+    elif gb < DISK_WARN_GB:
+        log(f"[주의] {drive} 남은 공간 {gb:.1f} GB. 모델 1 개에 ODB 가 3~4 GB 라서 중간에 모자랄 수 있습니다")
+    else:
+        log(f"디스크: {drive} 남은 공간 {gb:.0f} GB")
+    return gb
+
+
 def check_previous_run(work: Path):
     """지난 실행이 끝까지 갔는지, Abaqus 가 강제로 꺼진 흔적(.lck/.023/.SMABulk)이 있는지 알려 준다."""
     sf = work / "run_state.json"
@@ -960,6 +984,14 @@ def _log_job_result(job, st, stages):
 def _run_task(kind, tag, *args):
     """작업 스레드에서 Abaqus/CalculiX 1 건 실행 (+ 추출) 후 바로 로그와 진행 상황을 남긴다."""
     stages = args[-2]
+    run_dir = args[1] if kind == "combined" else args[2]
+    if "run" in stages and free_gb(run_dir) < DISK_STOP_GB:
+        msg = f"디스크 남은 공간 {free_gb(run_dir):.1f} GB (< {DISK_STOP_GB:.0f} GB) -> 해석을 시작하지 않음"
+        log(f"[{tag}] {msg}. 공간을 비우고 다시 실행하면 이 모델부터 이어서 합니다")
+        progress(tag, run="안 함 (디스크 공간 부족)")
+        with _RUN_LOCK:
+            _RUN_STATE["done"] += 1
+        return None, {"completed": False, "errors": [msg]}
     with _RUN_LOCK:
         _RUN_STATE["running"] += 1
     sname = "Abaqus" if kind == "combined" or args[1] == "abaqus" else "CalculiX"   # 통합 Job 은 Abaqus 전용
@@ -1047,6 +1079,7 @@ def main():
     LOG_FILE = work / "pipeline_log.txt"
     PROGRESS_FILE = work / "progress.txt"
     log(f"===== run_pipeline {a.config}  stage={a.stage}  only={a.only} =====")
+    check_disk(work)
     check_previous_run(work)
     check_hex_auto(cfg)
     check_models(cfg)
