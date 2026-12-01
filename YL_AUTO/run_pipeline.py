@@ -922,6 +922,48 @@ def check_disk(work: Path):
     return gb
 
 
+def _pid_alive(pid) -> bool:
+    """[v28.4] 그 번호의 Python 프로세스가 아직 살아 있는지 (같은 결과 폴더로 다른 창에서 실행 중인지 확인용).
+    Windows 에서 os.kill(pid, 0) 은 그 프로세스를 끝내 버리므로 쓰지 않는다. 알 수 없으면 False (예전처럼 진행)."""
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if pid <= 0 or pid == os.getpid():
+        return False
+    try:
+        if os.name == "nt":
+            import ctypes
+            from ctypes import wintypes
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            k32.OpenProcess.restype = wintypes.HANDLE
+            k32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+            k32.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+            k32.QueryFullProcessImageNameW.argtypes = (wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
+                                                       ctypes.POINTER(wintypes.DWORD))
+            k32.CloseHandle.argtypes = (wintypes.HANDLE,)
+            h = k32.OpenProcess(0x1000, False, pid)          # PROCESS_QUERY_LIMITED_INFORMATION
+            if not h:
+                return False
+            try:
+                code = wintypes.DWORD()
+                if not k32.GetExitCodeProcess(h, ctypes.byref(code)) or code.value != 259:   # 259 = STILL_ACTIVE
+                    return False
+                buf = ctypes.create_unicode_buffer(1024)
+                n = wintypes.DWORD(1024)
+                if k32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(n)):
+                    return "python" in buf.value.lower()
+                return True
+            finally:
+                k32.CloseHandle(h)
+        cmd = Path(f"/proc/{pid}/cmdline")
+        if cmd.exists():
+            return "python" in cmd.read_bytes().decode(errors="ignore").lower()
+        return False
+    except Exception:
+        return False
+
+
 def check_previous_run(work: Path):
     """지난 실행이 끝까지 갔는지, Abaqus 가 강제로 꺼진 흔적(.lck/.023/.SMABulk)이 있는지 알려 준다."""
     sf = work / "run_state.json"
@@ -929,6 +971,12 @@ def check_previous_run(work: Path):
         prev = json.loads(sf.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         prev = None
+    if prev and not prev.get("finished") and _pid_alive(prev.get("pid")):
+        # [v28.4] 같은 결과 폴더로 다른 창이 아직 실행 중 : 아래의 '꺼진 흔적 정리'가 돌고 있는 해석의 파일을 건드리므로 멈춘다
+        log(f"[중지] 같은 결과 폴더({work})로 다른 창에서 실행 중입니다 (pid {prev.get('pid')}, {prev.get('started', '?')} 시작). "
+            f"그 실행이 끝난 뒤에 다시 실행하세요. 동시에 돌리면 해석 파일이 서로 꼬입니다. "
+            f"(다른 실행이 없는데 이 메시지가 나오면 {sf.name} 을 지우고 다시 실행)")
+        raise SystemExit(3)
     if prev and not prev.get("finished"):
         log(f"[주의] 지난 실행({prev.get('started', '?')} 시작)이 끝까지 가지 못하고 멈췄습니다 "
             f"(실행 창을 닫았거나 Ctrl+C, PC 절전/재시작). 그때 돌던 Abaqus 해석은 이번에 다시 합니다.")
