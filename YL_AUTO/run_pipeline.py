@@ -219,17 +219,39 @@ def _hex_signature(cfg, src: Path, es: float, hm: dict) -> str:
     return hashlib.sha1("||".join(parts).encode()).hexdigest()[:16]
 
 
-def gridhex_lost_cells(mesh_dir: Path) -> int:
-    """[v27.7] 저장된 자동 헥사 메시가 형상 조각을 뺀 채 만들어졌는지 (v27.6 이전 : 얇은 막 조각을 지우던 문제).
-    mesh/gridhex_console.log 의 마지막 결과에서 빠진 칸 수를 읽는다. 몇 칸짜리 잡음이면 0."""
+def _gridhex_result(mesh_dir: Path) -> dict:
+    """mesh/gridhex_console.log 의 마지막 GRIDHEX_RESULT (없으면 {})"""
     f = Path(mesh_dir) / "gridhex_console.log"
     try:
         lines = [l for l in f.read_text(encoding="utf-8", errors="ignore").splitlines() if "GRIDHEX_RESULT " in l]
-        res = json.loads(lines[-1].split("GRIDHEX_RESULT ", 1)[1]) if lines else {}
+        return json.loads(lines[-1].split("GRIDHEX_RESULT ", 1)[1]) if lines else {}
     except (OSError, ValueError):
-        return 0
+        return {}
+
+
+def gridhex_lost_cells(mesh_dir: Path) -> int:
+    """[v27.7] 저장된 자동 헥사 메시가 형상 조각을 뺀 채 만들어졌는지 (v27.6 이전 : 얇은 막 조각을 지우던 문제).
+    mesh/gridhex_console.log 의 마지막 결과에서 빠진 칸 수를 읽는다. 몇 칸짜리 잡음이면 0."""
+    res = _gridhex_result(mesh_dir)
     n = int(res.get("cells_dropped_islands") or 0)
     return n if n > max(8, 0.001 * int(res.get("n_hex") or 0)) else 0
+
+
+def gridhex_style_now() -> str:
+    """[v28.4] 지금 코드의 자동 헥사 메시 무늬 개정 (core/grid_hex.py 의 GRIDHEX_STYLE)"""
+    try:
+        m = re.search(r'^GRIDHEX_STYLE = "([^"]+)"', (HERE / "core" / "grid_hex.py").read_text(encoding="utf-8"), re.M)
+        return m.group(1) if m else ""
+    except OSError:
+        return ""
+
+
+def gridhex_old_style(cfg, mesh_dir: Path) -> str:
+    """[v28.4] --remesh-hex 일 때 다시 만들 예전 자동 헥사 메시인지. 예전이면 그 개정 이름(없으면 'v28.3 이전'), 아니면 ''"""
+    if not cfg.get("_remesh_hex"):
+        return ""
+    old = str(_gridhex_result(mesh_dir).get("mesher") or "v28.3 이전")
+    return "" if old == gridhex_style_now() else old
 
 
 def mesh_ready(cfg, m, tag_dir: Path) -> bool:
@@ -242,7 +264,7 @@ def mesh_ready(cfg, m, tag_dir: Path) -> bool:
     st = runners.read_kv(mesh_dir / "hm_status.txt")
     if st.get("STATUS") != "OK":
         return False
-    if st.get("ALGO") == "GRID_HEX" and gridhex_lost_cells(mesh_dir):
+    if st.get("ALGO") == "GRID_HEX" and (gridhex_lost_cells(mesh_dir) or gridhex_old_style(cfg, mesh_dir)):
         return False
     return mesh_engine(cfg) != "hex" or str(st.get("ALGO", "")).startswith(("YL_HEX", "GRID_HEX"))
 
@@ -276,6 +298,11 @@ def _stage_mesh(cfg, m, es, tag_dir, force):
                 ok = False
                 log(f"[{m['name']}] 이전 자동 헥사 메시는 얇은 부분 {lostc}칸이 빠진 채 만들어졌음 (v27.6 이전 문제) "
                     f"-> 다시 메시합니다")
+            old_style = gridhex_old_style(cfg, mesh_dir)
+            if ok and old_style:
+                ok = False
+                log(f"[{m['name']}] --remesh-hex : 이전 자동 헥사 메시는 예전 방식({old_style}) -> "
+                    f"새 방식({gridhex_style_now()}, 끝면/단면 무늬를 줄 맞춰 만듦)으로 다시 메시합니다")
         if eng_now == "hex" and st.get("STATUS") == "OK" and ok:
             return st
         if st.get("STATUS") == "OK" and ok and want_v10 and not str(st.get("ALGO", "")).startswith(("YL_V10", "GMSH", "ROBUST")):
@@ -1072,6 +1099,9 @@ def main():
     ap.add_argument("--models", default="", help="모델 폴더 (그 안의 *.inp, *.stp 등). config 의 models 대신")
     ap.add_argument("--work", default="", help="결과 폴더. config 의 work_dir 대신")
     ap.add_argument("--swage", default="", help="스웨징 값 mm 콤마 구분 (예: 0 또는 0,1,-1). config 의 swaging_mm 대신")
+    ap.add_argument("--remesh-hex", action="store_true",
+                    help="[v28.4] 예전 방식으로 만든 자동 헥사(GRID_HEX) 메시를 새 방식으로 다시 만들기 "
+                         "(--stage mesh 와 같이 쓰면 메시만 다시 하고 해석은 안 함)")
     a = ap.parse_args()
     cfg = load_config(Path(a.config))
     if a.models:
@@ -1081,6 +1111,8 @@ def main():
         cfg["work_dir"] = a.work
     if a.swage:
         cfg["swaging_mm"] = [float(v) for v in a.swage.split(",") if v.strip()]
+    if a.remesh_hex:
+        cfg["_remesh_hex"] = True
     stages = STAGES if a.stage == "all" else [s.strip() for s in a.stage.split(",")]
     solver = cfg.get("solver", "abaqus").lower()
     dialect = "abaqus" if solver == "abaqus" else "ccx"
@@ -1090,6 +1122,9 @@ def main():
     LOG_FILE = work / "pipeline_log.txt"
     PROGRESS_FILE = work / "progress.txt"
     log(f"===== run_pipeline {a.config}  stage={a.stage}  only={a.only} =====")
+    if a.remesh_hex:
+        log(f"--remesh-hex : 예전 방식 자동 헥사 메시는 새 방식({gridhex_style_now()})으로 다시 만듭니다"
+            + (" (메시만, 해석 안 함)" if "run" not in stages else " (메시가 바뀐 모델은 해석도 다시)"))
     check_disk(work)
     check_previous_run(work)
     check_hex_auto(cfg)

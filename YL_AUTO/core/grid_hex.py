@@ -40,6 +40,9 @@ if str(_HERE.parent) not in sys.path:
 
 GRID_EXT = {".stp", ".step", ".igs", ".iges", ".brep"}
 
+# [v28.4] 메시 모양(무늬)을 바꾸는 개정 표시. 파이프라인은 이것이 다른 예전 자동 헥사 메시를 --remesh-hex 일 때 다시 만든다
+GRIDHEX_STYLE = "v28.4-qqs"
+
 DEFAULTS = {
     "deflection": 0.02,      # CAD 삼각형화 허용 오차 (mm)
     "angular": 0.25,         # CAD 삼각형화 각도 허용 (rad)
@@ -849,10 +852,14 @@ def _corner_split_resample(Q, hb, win=0.6, deg=40.0):
     return np.vstack(out)
 
 
-def quad_mesh_2d(regions, h, size_factor=1.0, walls=None):
-    """단면을 순수 사각형으로 (gmsh : 사각형 위주 생성 -> 모두 사각형으로 세분). 반환 X2 (n,2), Q2 (m,4) 반시계"""
+def quad_mesh_2d(regions, h, size_factor=1.0, walls=None, algo="frontal"):
+    """단면을 순수 사각형으로. 반환 X2 (n,2), Q2 (m,4) 반시계
+    algo="frontal" : gmsh 사각형 위주 생성 -> 모두 사각형으로 세분 (예전 방식, 불규칙 절점이 많음)
+    algo="qqs"     : [v28.4] gmsh 준정렬 사각형 (Quasi-structured quad, Algorithm 11). 줄이 경계를 따라 맞고
+                     불규칙 절점(4 개가 아닌 요소가 모이는 절점)이 1/3 정도로 줄어 끝면/단면 무늬가 매핑 메시처럼 나온다"""
     import gmsh
-    size = 2.0 * h * size_factor           # 세분하면 반으로 줄어듦
+    qqs = str(algo).lower() in ("qqs", "quasi", "11")
+    size = 2.0 * h * size_factor           # frontal : 세분하면 반으로 줄어듦. qqs : 경계 점 간격 size/2 가 요소 크기
     if not gmsh.isInitialized():
         gmsh.initialize()
     gmsh.option.setNumber("General.Terminal", 0)
@@ -889,10 +896,16 @@ def quad_mesh_2d(regions, h, size_factor=1.0, walls=None):
         gmsh.model.geo.synchronize()
         for ri, ln in emb.items():
             gmsh.model.mesh.embed(1, ln, 2, surf[ri])
-        gmsh.option.setNumber("Mesh.Algorithm", 8)
-        gmsh.option.setNumber("Mesh.RecombineAll", 1)
-        gmsh.option.setNumber("Mesh.RecombinationAlgorithm", 1)
-        gmsh.option.setNumber("Mesh.SubdivisionAlgorithm", 1)
+        if qqs:
+            gmsh.option.setNumber("Mesh.Algorithm", 11)
+            gmsh.option.setNumber("Mesh.RecombineAll", 1)
+            gmsh.option.setNumber("Mesh.RecombinationAlgorithm", 1)
+            gmsh.option.setNumber("Mesh.SubdivisionAlgorithm", 0)
+        else:
+            gmsh.option.setNumber("Mesh.Algorithm", 8)
+            gmsh.option.setNumber("Mesh.RecombineAll", 1)
+            gmsh.option.setNumber("Mesh.RecombinationAlgorithm", 1)
+            gmsh.option.setNumber("Mesh.SubdivisionAlgorithm", 1)
         gmsh.option.setNumber("Mesh.MeshSizeMax", size)
         gmsh.option.setNumber("Mesh.MeshSizeMin", 0.1 * size)
         gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", 0)
@@ -2187,7 +2200,8 @@ def _attempt_cart(S, SQ, CQ, corners, ax, ctr, planes, h, att, opts):
 def _attempt_sweep(S, SQ, CQ, corners, ax, planes, h, att, opts, regions, walls=None):
     V, F = S["V"], S["F"]
     lo, hi = V.min(0), V.max(0)
-    X2, Q2 = quad_mesh_2d(regions, h, att.get("s2", 1.0), walls if att.get("walls", True) else None)
+    X2, Q2 = quad_mesh_2d(regions, h, att.get("s2", 1.0), walls if att.get("walls", True) else None,
+                          algo=att.get("algo", "frontal"))
     znodes = axis_nodes(lo[ax], hi[ax], planes, h)
     frac, bad_rays = column_fractions(V, F, ax, X2, Q2, znodes)
     sel, added, dropped = clean_columns(frac >= att["thr"], frac, X2, Q2)
@@ -2352,6 +2366,15 @@ def mesh(src, out_inp, h=2.0, opts=None, log=print, png=None) -> dict:
         #       품질이 안 나오면 예전 시도(모든 패치에 경계층)로 넘어간다. max_attempts 와 별개로 2 번 더함
         attempts = [("sweep", {"thr": 0.5, "s2": f2, "pillow": "auto"}),
                     ("sweep", {"thr": 0.5, "s2": 0.75 * f2, "pillow": "auto"})] + attempts
+    if regions and str(opts.get("section_algo", "qqs")).lower() == "qqs":
+        # [v28.4] 맨 먼저 준정렬 사각형 단면(qqs)으로 시도 : 끝면/단면 무늬가 줄 맞춘 매핑 메시처럼 나온다.
+        #         s2 0.625*f2 = 경계 점 간격 1.25 h (예전 frontal s2=0.75*f2 와 요소 수가 비슷). 안 되면 예전 시도로
+        qa = [("sweep", {"thr": 0.5, "s2": 0.625 * f2, "algo": "qqs"}),
+              ("sweep", {"thr": 0.5, "s2": 0.625 * f2, "algo": "qqs", "concave": True}),
+              ("sweep", {"thr": 0.5, "s2": 0.5 * f2, "algo": "qqs", "concave": True})]
+        if opts.get("selective_pillow", True):
+            qa = [("sweep", {"thr": 0.5, "s2": 0.625 * f2, "algo": "qqs", "pillow": "auto"})] + qa
+        attempts = qa + attempts
     cad_vol = S["volume"]
 
     def lost(r):
@@ -2428,6 +2451,8 @@ def mesh(src, out_inp, h=2.0, opts=None, log=print, png=None) -> dict:
            "volume_mm3": round(vol, 1), "cad_volume_mm3": round(cad_vol, 1) if cad_vol else None,
            "volume_err_pct": round(100.0 * (vol - cad_vol) / cad_vol, 2) if cad_vol else None,
            "axis": "XYZ"[ax], "method": "sweep" if best.get("n_quad2d") else "cart",
+           "section": (str(best.get("att", {}).get("algo", "frontal")) if best.get("n_quad2d") else "cart"),
+           "mesher": GRIDHEX_STYLE,
            "n_patch": P["n_patch"], "n_feature_edges": int(len(P["feat_v"])),
            "n_feature_nodes": best["n_feat_nodes"], "n_corner_nodes": best["n_corner_nodes"],
            "cells_added_for_manifold": best["added"], "cells_dropped_islands": best["dropped"],
@@ -2447,7 +2472,8 @@ def mesh(src, out_inp, h=2.0, opts=None, log=print, png=None) -> dict:
             why.append(f"CAD 대비 부피 오차 {res['volume_err_pct']} % (형상 일부를 놓침)")
         res["error"] = "; ".join(why)
     write_inp(out_inp, X, conn, "C3D8H",
-              f"grid_hex (YL_AUTO v26): pure hexa C3D8H, size {h} mm, SJ min {res['sj_min']}, src {Path(src).name}")
+              f"grid_hex (YL_AUTO {GRIDHEX_STYLE}, section {res['section']}): pure hexa C3D8H, size {h} mm, "
+              f"SJ min {res['sj_min']}, src {Path(src).name}")
     if png:
         try:
             save_picture(png, X, conn, best["quads"], sj, ax,

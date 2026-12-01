@@ -37,6 +37,13 @@ for mod in ("numpy", "scipy", "matplotlib"):
 try:
     import gmsh  # noqa: F401
     print(f"  [OK] gmsh {gmsh.__version__} (HyperMesh 실패 시 예비 메셔)")
+    try:
+        _gv = tuple(int(x) for x in str(gmsh.__version__).split(".")[:2])
+    except ValueError:
+        _gv = (0, 0)
+    if _gv < (4, 8):
+        print("  [주의] gmsh 4.8 미만 -> 자동 헥사의 줄 맞춘 단면 메시(v28.4)를 못 써서 예전 방식으로 메시함. "
+              "pip install -U gmsh  권장")
 except Exception:
     print("  [선택] gmsh 없음 ->  pip install gmsh  (HyperMesh 메시 실패 시 자동으로 대신 메시해 줌)")
 
