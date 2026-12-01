@@ -278,6 +278,28 @@ def _stage_mesh(cfg, m, es, tag_dir, force):
         if force or not out_inp.exists():
             shutil.copy(src, out_inp)
         return {"STATUS": "OK", "MESSAGE": "input already meshed (.inp) - HyperMesh skipped", "INP_FILE": str(out_inp)}
+    skip_ylhex = False      # [v28.4] --remesh-hex 로 다시 만드는 자동 헥사 모델 : 지난번에 SolidMap 이 안 됐으므로 바로 자동 헥사
+    old_st = None           # [v28.4] 그때의 예전 메시 상태 (새 방식이 실패하면 예전 메시를 그대로 씀)
+    keep_files = ("gridhex_console.log", f"{m['name']}_hexmesh.png")
+
+    def keep_old_if_remesh(res):
+        """[v28.4] --remesh-hex 에서 새 방식 메시가 실패하면 예전 메시(파일·로그·상태)를 그대로 쓴다"""
+        if old_st is None or res.get("STATUS") == "OK":
+            return res
+        for name in keep_files:
+            bak = mesh_dir / f"before_remesh_{name}"
+            if bak.exists():
+                cur = mesh_dir / name
+                try:
+                    if cur.exists() and name.endswith(".log"):
+                        shutil.copy(cur, mesh_dir / f"remesh_failed_{name}")
+                    shutil.copy(bak, cur)
+                    bak.unlink()
+                except OSError:
+                    pass
+        log(f"[{m['name']}] --remesh-hex : 새 방식으로 다시 메시하지 못함 ({res.get('MESSAGE', '')[:150]}) "
+            f"-> 예전 메시를 그대로 씀 (실패 로그 mesh/remesh_failed_gridhex_console.log)")
+        return old_st
     if out_inp.exists() and not force:
         st = runners.read_kv(mesh_dir / "hm_status.txt")
         ok, why = runners.tet_count_ok(st, cfg["hypermesh"].get("tet_min_ratio", 0.25))
@@ -301,6 +323,14 @@ def _stage_mesh(cfg, m, es, tag_dir, force):
             old_style = gridhex_old_style(cfg, mesh_dir)
             if ok and old_style:
                 ok = False
+                skip_ylhex = True
+                old_st = dict(st)
+                for name in keep_files:
+                    if (mesh_dir / name).exists():
+                        try:
+                            shutil.copy(mesh_dir / name, mesh_dir / f"before_remesh_{name}")
+                        except OSError:
+                            pass
                 log(f"[{m['name']}] --remesh-hex : 이전 자동 헥사 메시는 예전 방식({old_style}) -> "
                     f"새 방식({gridhex_style_now()}, 끝면/단면 무늬를 줄 맞춰 만듦)으로 다시 메시합니다")
         if eng_now == "hex" and st.get("STATUS") == "OK" and ok:
@@ -334,10 +364,13 @@ def _stage_mesh(cfg, m, es, tag_dir, force):
             if memo.get("sig") == sig:
                 log(f"[{m['name']}] 지난번({memo.get('time', '?')})에 같은 CAD 파일, 같은 메셔로 헥사 메시가 실패함 -> "
                     f"다시 시도하지 않음 (같은 결과라 시간만 듦). 다시 하려면 --force 또는 mesh/hex_fail.json 삭제")
-                return {"STATUS": "FAIL", "ALGO": "HEX", "MESSAGE": "(지난번과 같은 실패) " + memo.get("message", ""),
-                        "N_HEX": 0, "LOG_TAIL": memo.get("log_tail", []), "SKIPPED_SAME": True}
+                return keep_old_if_remesh({"STATUS": "FAIL", "ALGO": "HEX",
+                                           "MESSAGE": "(지난번과 같은 실패) " + memo.get("message", ""),
+                                           "N_HEX": 0, "LOG_TAIL": memo.get("log_tail", []), "SKIPPED_SAME": True})
         mesh_dir.mkdir(parents=True, exist_ok=True)
-        if hm.get("exe"):
+        if hm.get("exe") and skip_ylhex:
+            log(f"[{m['name']}] 지난번에 YL_HEX(SolidMap)가 안 돼서 자동 헥사로 만든 모델 -> SolidMap 은 건너뛰고 바로 자동 헥사")
+        elif hm.get("exe"):
             hs = yl_hex.run_hex(hm, resolve(cfg, hm.get("hex_tcl", "hypermesh/YL_HEX/YL_HEX_V6_PURE_2mm.tcl")), src,
                                 mesh_dir, m["name"], es, hm.get("hex_elem_type", "C3D8H"))
             if es != 2.0:
@@ -355,7 +388,7 @@ def _stage_mesh(cfg, m, es, tag_dir, force):
             log(f"[{m['name']}] HyperMesh 가 없어 YL_HEX 는 건너뜀")
         if not hm.get("hex_auto", True):
             # [v27] 자동 헥사(단면 쓸기 + 경계층)는 기본으로 켬. 끄려면 config 의 hypermesh.hex_auto = false
-            return hs or {"STATUS": "FAIL", "ALGO": "YL_HEX_V6", "MESSAGE": "HyperMesh 없음, hex_auto 꺼짐"}
+            return keep_old_if_remesh(hs or {"STATUS": "FAIL", "ALGO": "YL_HEX_V6", "MESSAGE": "HyperMesh 없음, hex_auto 꺼짐"})
         log(f"[{m['name']}] 자동 헥사(격자 + 경계층, 블록 분할 불필요, 요소 {es} mm)로 메시합니다")
         gs = runners.run_grid_hex(dict(cfg.get("hex_grid", {})), src, mesh_dir, m["name"], es)
         if gs.get("STATUS") == "OK":
@@ -370,6 +403,11 @@ def _stage_mesh(cfg, m, es, tag_dir, force):
                    if (hs or {}).get("GEOM_ONLY_HM") else ""))
             if memo_f.exists():
                 memo_f.unlink()
+            for name in keep_files:
+                try:
+                    (mesh_dir / f"before_remesh_{name}").unlink()
+                except OSError:
+                    pass
             return gs
         log(f"[{m['name']}] 자동 헥사 실패 -> {gs.get('MESSAGE', '')}")
         for l in gs.get("LOG_TAIL", [])[-4:]:
@@ -382,7 +420,7 @@ def _stage_mesh(cfg, m, es, tag_dir, force):
                                               "log_tail": tail}, ensure_ascii=False, indent=1), encoding="utf-8")
             except OSError:
                 pass
-        return {"STATUS": "FAIL", "ALGO": "HEX", "MESSAGE": msg, "N_HEX": 0, "LOG_TAIL": tail}
+        return keep_old_if_remesh({"STATUS": "FAIL", "ALGO": "HEX", "MESSAGE": msg, "N_HEX": 0, "LOG_TAIL": tail})
     if str(cfg["mesh"].get("mesher", "hypermesh")).lower() == "gmsh":
         # [v14] gmsh 를 주 메셔로 (Netgen 최적화로 납작한 Tetra 가 적음). 실패하면 HyperMesh 로.
         gs = runners.run_gmsh(g_cfg, src, mesh_dir, m["name"], es)
