@@ -41,7 +41,7 @@ if str(_HERE.parent) not in sys.path:
 GRID_EXT = {".stp", ".step", ".igs", ".iges", ".brep"}
 
 # [v28.4] 메시 모양(무늬)을 바꾸는 개정 표시. 파이프라인은 이것이 다른 예전 자동 헥사 메시를 --remesh-hex 일 때 다시 만든다
-GRIDHEX_STYLE = "v28.4-qqs"
+GRIDHEX_STYLE = "v28.5-feat"
 
 DEFAULTS = {
     "deflection": 0.02,      # CAD 삼각형화 허용 오차 (mm)
@@ -558,19 +558,70 @@ def axial_planes(V, F, nrm, area, ax, h):
     return sorted(zip(C[good].tolist(), A[good].tolist()), key=lambda t: -t[1])
 
 
-def axis_nodes(lo, hi, planes, h):
+def curved_axial_ranges(V, F, ax, h, lo_cos=0.08, hi_cos=0.92):
+    """[v28.5] 둥근 면/기운 면(필렛, 모따기)이 있는 축 방향 구간 [(y0, y1), ...].
+    면 법선이 축과 비스듬한 삼각형(|cos| 0.08~0.92 : 탈형 구배 4.6 도 이하와 끝면은 제외)의 축 방향 범위를 합친다.
+    아주 작은 조각(양각 글자, 작은 돌기)만 있는 구간은 뺀다."""
+    T = V[F]
+    nv = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0])
+    a2 = np.linalg.norm(nv, axis=1)
+    c = np.abs(nv[:, ax]) / np.maximum(a2, 1e-30)
+    m = (c > lo_cos) & (c < hi_cos) & (a2 > 0)
+    if not m.any():
+        return []
+    y0, y1, ar = T[m][:, :, ax].min(1), T[m][:, :, ax].max(1), 0.5 * a2[m]
+    ivs = []
+    for i in np.argsort(y0):
+        if ivs and y0[i] <= ivs[-1][1] + 0.5 * h:
+            ivs[-1][1] = max(ivs[-1][1], y1[i])
+            ivs[-1][2] += ar[i]
+        else:
+            ivs.append([y0[i], y1[i], ar[i]])
+    out = []
+    for a, b, area in ivs:
+        if area < 0.5 * h * h:
+            continue
+        a, b = a - 0.25 * h, b + 0.25 * h
+        if out and a <= out[-1][1]:
+            out[-1] = (out[-1][0], max(out[-1][1], b))
+        else:
+            out.append((float(a), float(b)))
+    return out
+
+
+def axis_nodes(lo, hi, planes, h, fine=None, h_fine=None):
+    """축 방향 절점 위치. 축에 수직인 평면(끝면, 단차면)은 그대로 절점으로.
+    [v28.5] fine=[(y0, y1), ...], h_fine : 그 구간은 h_fine 간격, 밖으로 1.5 h 에 걸쳐 h 까지 서서히 키움"""
+    use_fine = bool(fine) and h_fine is not None and 0 < float(h_fine) < h
+    gap = 0.6 * (min(h, float(h_fine)) if use_fine else h)
     keep = []
     for c, _ in planes:
-        if lo - 1e-6 <= c <= hi + 1e-6 and all(abs(c - k) >= 0.6 * h for k in keep):
+        if lo - 1e-6 <= c <= hi + 1e-6 and all(abs(c - k) >= gap for k in keep):
             keep.append(c)
     for c in (lo, hi):
-        if all(abs(c - k) >= 0.6 * h for k in keep):
+        if all(abs(c - k) >= gap for k in keep):
             keep.append(c)
     keep.sort()
     nodes = [keep[0]]
+    if not use_fine:
+        for a, b in zip(keep[:-1], keep[1:]):
+            n = max(1, int(round((b - a) / h)))
+            nodes += list(a + (b - a) * np.arange(1, n + 1) / n)
+        return np.array([nodes[0] - h] + nodes + [nodes[-1] + h])
+    hf = float(h_fine)
+
+    def spacing(y):
+        d = np.full(np.shape(y), np.inf)
+        for a, b in fine:
+            d = np.minimum(d, np.maximum(0.0, np.maximum(a - y, y - b)))
+        return hf + (h - hf) * np.clip(d / (1.5 * h), 0.0, 1.0)
+
     for a, b in zip(keep[:-1], keep[1:]):
-        n = max(1, int(round((b - a) / h)))
-        nodes += list(a + (b - a) * np.arange(1, n + 1) / n)
+        t = np.linspace(a, b, 401)
+        w = 1.0 / spacing(t)
+        W = np.concatenate([[0.0], np.cumsum(0.5 * (w[1:] + w[:-1]) * np.diff(t))])
+        n = max(1, int(round(W[-1])))
+        nodes += list(np.interp(W[-1] * np.arange(1, n + 1) / n, W, t))
     return np.array([nodes[0] - h] + nodes + [nodes[-1] + h])
 
 
@@ -809,6 +860,111 @@ def internal_walls(V, F, ax, regions, fp, h, zs=None, dtol=0.5):
     return walls
 
 
+def _dense_line(C, closed, step=0.1):
+    CC = np.vstack([C, C[:1]]) if closed else np.asarray(C)
+    out = []
+    for a, b in zip(CC[:-1], CC[1:]):
+        n = max(1, int(np.ceil(np.hypot(*(b - a)) / step)))
+        out.append(a + (b - a) * (np.arange(n) / n)[:, None])
+    if not closed:
+        out.append(CC[-1:])
+    return np.vstack(out) if out else np.asarray(C)
+
+
+def _edge_chains(E):
+    """변 목록 (m,2) -> 절점 번호 사슬 목록 (가지/끝점에서 끊음, 닫힌 사슬은 처음=끝)"""
+    from collections import defaultdict
+    adj = defaultdict(list)
+    for k, (a, b) in enumerate(E):
+        adj[int(a)].append((int(b), k))
+        adj[int(b)].append((int(a), k))
+    used = np.zeros(len(E), bool)
+    chains = []
+    starts = [v for v, nb in adj.items() if len(nb) != 2] + list(adj.keys())
+    for v0 in starts:
+        for v1, k in adj[v0]:
+            if used[k]:
+                continue
+            used[k] = True
+            ch = [v0, v1]
+            prev, cur = v0, v1
+            while len(adj[cur]) == 2 and cur != v0:
+                nxt = [(w, kk) for w, kk in adj[cur] if not used[kk]]
+                if not nxt:
+                    break
+                w, kk = nxt[0]
+                used[kk] = True
+                ch.append(w)
+                prev, cur = cur, w
+            chains.append(ch)
+    return chains
+
+
+def feature_walls(V, feat_v, ax, regions, sep, base_walls=(), min_len=None, min_area=None):
+    """[v28.5] CAD 의 날카로운 모서리선(면이 feature_angle 이상 꺾이는 선)을 축 방향으로 내려다본 단면에 투영한 선 중
+    그림자 경계/가운데 단면 벽과 sep 이상 떨어진 부분. 예) 바깥 링 테두리(링 윗면과 안쪽 벽이 만나는 원),
+    패드 윤곽, 보어 링 테두리. 단면 메시가 이 선을 따라가면 요소 줄이 형상 테두리를 따라 돈다.
+    축과 나란한 모서리(투영하면 점)는 뺀다. 긴 선부터 받고, 받은 선에서 sep 이내인 부분은 뺀다 (양 끝의 같은 선 등)."""
+    from scipy.spatial import cKDTree
+    fv = np.asarray(feat_v, dtype=np.int64).reshape(-1, 2)
+    if not len(fv):
+        return []
+    o = [k for k in range(3) if k != ax]
+    L3 = np.linalg.norm(V[fv[:, 0]] - V[fv[:, 1]], axis=1)
+    L2 = np.linalg.norm(V[fv[:, 0]][:, o] - V[fv[:, 1]][:, o], axis=1)
+    fv = fv[L2 > 0.3 * np.maximum(L3, 1e-12)]
+    if not len(fv):
+        return []
+    min_len = 3.0 * sep if min_len is None else min_len
+    min_area = 4.0 * sep * sep if min_area is None else min_area
+    cand = []
+    for ch in _edge_chains(fv):
+        P = V[np.asarray(ch)][:, o]
+        closed = len(ch) > 3 and ch[0] == ch[-1]
+        if closed:
+            P = P[:-1]
+        if len(P) < 2:
+            continue
+        Ld = float(np.hypot(*np.diff(np.vstack([P, P[:1]]) if closed else P, axis=0).T).sum())
+        if Ld >= min_len:
+            cand.append((Ld, closed, P))
+    cand.sort(key=lambda t: -t[0])
+    pts = [_dense_line(Q, True) for outer, holes in regions for Q in [outer] + holes]
+    pts += [_dense_line(w[1], w[0] == "loop") for w in base_walls]
+    tree = cKDTree(np.vstack(pts))
+    walls = []
+    for Ld, closed, P in cand:
+        Q = _rdp(np.vstack([P, P[:1]]), 0.04)[:-1] if closed else _rdp(P, 0.04)
+        if len(Q) < 2:
+            continue
+        Qd = _dense_line(Q, closed)
+        d, _ = tree.query(Qd)
+        far = d > sep
+        if not far.any():
+            continue
+        if far.all() and closed:
+            if abs(_poly_area(Q)) >= min_area:
+                walls.append(("loop", Q))
+                pts.append(Qd)
+                tree = cKDTree(np.vstack(pts))
+            continue
+        n = len(Qd)
+        idx = np.r_[np.arange(int(np.argmin(far)), n), np.arange(0, int(np.argmin(far)))] if closed else np.arange(n)
+        run = []
+        for i in list(idx) + [None]:
+            if i is not None and far[i]:
+                run.append(i)
+                continue
+            if len(run) >= 2:
+                C = Qd[run]
+                if np.hypot(*np.diff(C, axis=0).T).sum() >= min_len:
+                    walls.append(("chain", _rdp(C, 0.04)))
+                    pts.append(C)
+                    tree = cKDTree(np.vstack(pts))
+            run = []
+    return walls
+
+
 def _resample_chain(C, hb):
     s = np.r_[0.0, np.cumsum(np.hypot(*np.diff(C, axis=0).T))]
     k = max(1, int(round(s[-1] / hb)))
@@ -860,8 +1016,11 @@ def quad_mesh_2d(regions, h, size_factor=1.0, walls=None, algo="frontal"):
     import gmsh
     qqs = str(algo).lower() in ("qqs", "quasi", "11")
     size = 2.0 * h * size_factor           # frontal : 세분하면 반으로 줄어듦. qqs : 경계 점 간격 size/2 가 요소 크기
-    if not gmsh.isInitialized():
-        gmsh.initialize()
+    # [v28.5] 매번 새 gmsh 세션 : qqs 는 앞 단면의 크기 지도(background mesh)를 기억해서, 같은 프로세스의 다음 시도
+    #         단면이 앞 시도에 따라 달라졌다 (같은 단면이 982 개 -> 1535 개). 세션을 새로 열면 항상 같은 결과
+    if gmsh.isInitialized():
+        gmsh.finalize()
+    gmsh.initialize()
     gmsh.option.setNumber("General.Terminal", 0)
     gmsh.model.add("section")
     try:
@@ -876,7 +1035,11 @@ def quad_mesh_2d(regions, h, size_factor=1.0, walls=None, algo="frontal"):
             surf.append(gmsh.model.geo.addPlaneSurface(cls))
         # [v27.3] 안쪽 벽 선을 단면 메시에 심기 (메시가 이 선을 따라감)
         emb = {}
-        for kind, C in (walls or []):
+        for w in (walls or []):
+            kind, C = w[0], w[1]
+            # [v28.5] 선마다 점 간격을 따로 (세 번째 값, mm). qqs 는 그 간격이 요소 크기, frontal 은 세분 전 크기라 2 배
+            hbw = (float(w[2]) * (1.0 if qqs else 2.0)) if len(w) > 2 and w[2] else 0.5 * size
+            psz = 2.0 * hbw
             ri = None
             for r, (outer, holes) in enumerate(regions):
                 if _point_in_poly(C[0], outer) and not any(_point_in_poly(C[0], hq) for hq in holes):
@@ -885,12 +1048,12 @@ def quad_mesh_2d(regions, h, size_factor=1.0, walls=None, algo="frontal"):
             if ri is None:
                 continue
             if kind == "loop":
-                R = _corner_split_resample(C, 0.5 * size)
-                pts = [gmsh.model.geo.addPoint(float(x), float(y), 0.0, size) for x, y in R]
+                R = _corner_split_resample(C, hbw)
+                pts = [gmsh.model.geo.addPoint(float(x), float(y), 0.0, psz) for x, y in R]
                 ln = [gmsh.model.geo.addLine(pts[i], pts[(i + 1) % len(pts)]) for i in range(len(pts))]
             else:
-                R = _resample_chain(C, 0.5 * size)
-                pts = [gmsh.model.geo.addPoint(float(x), float(y), 0.0, size) for x, y in R]
+                R = _resample_chain(C, hbw)
+                pts = [gmsh.model.geo.addPoint(float(x), float(y), 0.0, psz) for x, y in R]
                 ln = [gmsh.model.geo.addLine(pts[i], pts[i + 1]) for i in range(len(pts) - 1)]
             emb.setdefault(ri, []).extend(ln)
         gmsh.model.geo.synchronize()
@@ -2197,12 +2360,16 @@ def _attempt_cart(S, SQ, CQ, corners, ax, ctr, planes, h, att, opts):
     return _result(X, conn, quads, bnd, n_cells, added, dropped, bad_rays, att)
 
 
-def _attempt_sweep(S, SQ, CQ, corners, ax, planes, h, att, opts, regions, walls=None):
+def _attempt_sweep(S, SQ, CQ, corners, ax, planes, h, att, opts, regions, walls=None, sec=None):
     V, F = S["V"], S["F"]
     lo, hi = V.min(0), V.max(0)
-    X2, Q2 = quad_mesh_2d(regions, h, att.get("s2", 1.0), walls if att.get("walls", True) else None,
-                          algo=att.get("algo", "frontal"))
-    znodes = axis_nodes(lo[ax], hi[ax], planes, h)
+    sec = sec or {}
+    w_use = list(walls or []) if att.get("walls", True) else []
+    if att.get("feat"):
+        w_use += list(sec.get("fwalls", []))          # [v28.5] 형상 테두리선 (CAD 모서리선 투영)
+    X2, Q2 = quad_mesh_2d(regions, h, att.get("s2", 1.0), w_use or None, algo=att.get("algo", "frontal"))
+    fine = att.get("fine")
+    znodes = axis_nodes(lo[ax], hi[ax], planes, h, sec.get("fine") if fine else None, fine)
     frac, bad_rays = column_fractions(V, F, ax, X2, Q2, znodes)
     sel, added, dropped = clean_columns(frac >= att["thr"], frac, X2, Q2)
     X, conn, quads, qn = build_columns(sel, X2, Q2, znodes, ax)
@@ -2366,6 +2533,7 @@ def mesh(src, out_inp, h=2.0, opts=None, log=print, png=None) -> dict:
         #       품질이 안 나오면 예전 시도(모든 패치에 경계층)로 넘어간다. max_attempts 와 별개로 2 번 더함
         attempts = [("sweep", {"thr": 0.5, "s2": f2, "pillow": "auto"}),
                     ("sweep", {"thr": 0.5, "s2": 0.75 * f2, "pillow": "auto"})] + attempts
+    sec = {"fwalls": [], "fine": []}
     if regions and str(opts.get("section_algo", "qqs")).lower() == "qqs":
         # [v28.4] 맨 먼저 준정렬 사각형 단면(qqs)으로 시도 : 끝면/단면 무늬가 줄 맞춘 매핑 메시처럼 나온다.
         #         s2 0.625*f2 = 경계 점 간격 1.25 h (예전 frontal s2=0.75*f2 와 요소 수가 비슷). 안 되면 예전 시도로
@@ -2374,6 +2542,35 @@ def mesh(src, out_inp, h=2.0, opts=None, log=print, png=None) -> dict:
               ("sweep", {"thr": 0.5, "s2": 0.5 * f2, "algo": "qqs", "concave": True})]
         if opts.get("selective_pillow", True):
             qa = [("sweep", {"thr": 0.5, "s2": 0.625 * f2, "algo": "qqs", "pillow": "auto"})] + qa
+        # [v28.5] 그보다 먼저 '형상 테두리선을 따라가는 단면' : CAD 의 날카로운 모서리선(링/립 테두리, 패드 윤곽,
+        #         보어 링 테두리)을 단면에 투영해 단면 메시에 심는다 -> 요소 줄이 테두리를 따라 돈다.
+        #         fine_mm > 0 이면 둥근 면(필렛/모따기)이 있는 축 방향 구간은 축 방향 요소를 fine_mm 로 잘게
+        if opts.get("feature_walls", True):
+            try:
+                sec["fwalls"] = feature_walls(V, P["feat_v"], ax, regions, float(opts.get("feature_sep", 0.6)), walls)
+            except Exception as e:      # 선 찾기 실패는 예전 방식으로
+                log(f"형상 테두리선 찾기 실패 ({type(e).__name__}: {e}) -> 테두리선 없이 진행")
+        fine_mm = float(opts.get("fine_mm", 0.0) or 0.0)
+        if 0 < fine_mm < h:
+            try:
+                sec["fine"] = curved_axial_ranges(V, F, ax, h)
+            except Exception as e:
+                log(f"둥근 면 구간 찾기 실패 ({type(e).__name__}: {e}) -> 축 방향은 {h} mm 그대로")
+        else:
+            fine_mm = 0.0
+        if sec["fwalls"] or sec["fine"]:
+            log(f"형상 테두리선 {len(sec['fwalls'])}개 (CAD 모서리선을 단면에 투영 -> 요소 줄이 테두리를 따라감)"
+                + (f", 둥근 면 구간 {[(round(a, 1), round(b, 1)) for a, b in sec['fine']]} 은 축 방향 {fine_mm} mm"
+                   if sec["fine"] and fine_mm else ""))
+            fa = {"feat": True}
+            if sec["fine"] and fine_mm:
+                fa["fine"] = fine_mm
+            qf = [("sweep", {"thr": 0.5, "s2": 0.75 * f2, "algo": "qqs", **fa}),
+                  ("sweep", {"thr": 0.5, "s2": 0.75 * f2, "algo": "qqs", "concave": True, **fa}),
+                  ("sweep", {"thr": 0.5, "s2": 0.625 * f2, "algo": "qqs", "concave": True, **fa})]
+            if opts.get("selective_pillow", True):
+                qf = [("sweep", {"thr": 0.5, "s2": 0.75 * f2, "algo": "qqs", "pillow": "auto", **fa})] + qf
+            qa = qf + qa
         attempts = qa + attempts
     cad_vol = S["volume"]
 
@@ -2399,7 +2596,7 @@ def mesh(src, out_inp, h=2.0, opts=None, log=print, png=None) -> dict:
                         log(f"시도 {k + 1} 건너뜀 (오목한 날카로운 모서리가 없어 앞의 시도와 같음)")
                         tried.append({"kind": kind, **att, "skipped": "same patches"})
                         continue
-                r = _attempt_sweep(S, SQa, CQa, ca, ax, planes, h, att, opts, regions, walls)
+                r = _attempt_sweep(S, SQa, CQa, ca, ax, planes, h, att, opts, regions, walls, sec)
             else:
                 r = _attempt_cart(S, SQ, CQ, corners, ax, ctr, planes, h, att, opts)
         except SameAttempt as e:
@@ -2421,7 +2618,10 @@ def mesh(src, out_inp, h=2.0, opts=None, log=print, png=None) -> dict:
         if best is None or score(r) > score(best):
             best = r
         sc = score(r)
-        if sc[0] == 1 and r["sj_min"] >= opts["sj_accept"]:
+        # [v28.5] 형상 테두리선 단면은 조금 낮은 품질에서도 받음 (기본 0.12, 예전 단면은 0.15) : 줄이 테두리를 따라가는
+        #         메시가 최소 SJ 가 조금 더 높은 예전 무늬 메시에 밀리지 않게. 고른 뒤 모양 다듬기로 조금 더 올라감
+        acc = min(opts["sj_accept"], float(opts.get("sj_accept_feat", 0.12))) if att.get("feat") else opts["sj_accept"]
+        if sc[0] == 1 and r["sj_min"] >= acc:
             break
     if best is None:
         raise RuntimeError("모든 헥사 시도가 실패: " + "; ".join(str(t.get("error", "")) for t in tried))
@@ -2451,7 +2651,11 @@ def mesh(src, out_inp, h=2.0, opts=None, log=print, png=None) -> dict:
            "volume_mm3": round(vol, 1), "cad_volume_mm3": round(cad_vol, 1) if cad_vol else None,
            "volume_err_pct": round(100.0 * (vol - cad_vol) / cad_vol, 2) if cad_vol else None,
            "axis": "XYZ"[ax], "method": "sweep" if best.get("n_quad2d") else "cart",
-           "section": (str(best.get("att", {}).get("algo", "frontal")) if best.get("n_quad2d") else "cart"),
+           "section": ((str(best.get("att", {}).get("algo", "frontal"))
+                        + ("+feat" if best.get("att", {}).get("feat") else "")
+                        + (f"+fine{best['att']['fine']:g}" if best.get("att", {}).get("fine") else ""))
+                       if best.get("n_quad2d") else "cart"),
+           "feature_walls": len(sec.get("fwalls", [])), "fine_ranges": [[round(a, 2), round(b, 2)] for a, b in sec.get("fine", [])],
            "mesher": GRIDHEX_STYLE,
            "n_patch": P["n_patch"], "n_feature_edges": int(len(P["feat_v"])),
            "n_feature_nodes": best["n_feat_nodes"], "n_corner_nodes": best["n_corner_nodes"],

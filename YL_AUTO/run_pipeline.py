@@ -219,9 +219,9 @@ def _hex_signature(cfg, src: Path, es: float, hm: dict) -> str:
     return hashlib.sha1("||".join(parts).encode()).hexdigest()[:16]
 
 
-def _gridhex_result(mesh_dir: Path) -> dict:
+def _gridhex_result(mesh_dir: Path, name: str = "gridhex_console.log") -> dict:
     """mesh/gridhex_console.log 의 마지막 GRIDHEX_RESULT (없으면 {})"""
-    f = Path(mesh_dir) / "gridhex_console.log"
+    f = Path(mesh_dir) / name
     try:
         lines = [l for l in f.read_text(encoding="utf-8", errors="ignore").splitlines() if "GRIDHEX_RESULT " in l]
         return json.loads(lines[-1].split("GRIDHEX_RESULT ", 1)[1]) if lines else {}
@@ -250,8 +250,14 @@ def gridhex_old_style(cfg, mesh_dir: Path) -> str:
     """[v28.4] --remesh-hex 일 때 다시 만들 예전 자동 헥사 메시인지. 예전이면 그 개정 이름(없으면 'v28.3 이전'), 아니면 ''"""
     if not cfg.get("_remesh_hex"):
         return ""
+    now = gridhex_style_now()
+    try:   # 지난번 --remesh-hex 에서 지금 메셔로 해 봤는데 기존 메시를 그대로 둔 모델은 다시 하지 않음
+        if f"REMESH_TRIED {now}" in (Path(mesh_dir) / "gridhex_console.log").read_text(encoding="utf-8", errors="ignore"):
+            return ""
+    except OSError:
+        pass
     old = str(_gridhex_result(mesh_dir).get("mesher") or "v28.3 이전")
-    return "" if old == gridhex_style_now() else old
+    return "" if old == now else old
 
 
 def mesh_ready(cfg, m, tag_dir: Path) -> bool:
@@ -280,12 +286,24 @@ def _stage_mesh(cfg, m, es, tag_dir, force):
         return {"STATUS": "OK", "MESSAGE": "input already meshed (.inp) - HyperMesh skipped", "INP_FILE": str(out_inp)}
     skip_ylhex = False      # [v28.4] --remesh-hex 로 다시 만드는 자동 헥사 모델 : 지난번에 SolidMap 이 안 됐으므로 바로 자동 헥사
     old_st = None           # [v28.4] 그때의 예전 메시 상태 (새 방식이 실패하면 예전 메시를 그대로 씀)
-    keep_files = ("gridhex_console.log", f"{m['name']}_hexmesh.png")
+    keep_files = ("gridhex_console.log", f"{m['name']}_hexmesh.png", f"{m['name']}_hm.inp", "hm_status.txt")
 
     def keep_old_if_remesh(res):
-        """[v28.4] --remesh-hex 에서 새 방식 메시가 실패하면 예전 메시(파일·로그·상태)를 그대로 쓴다"""
-        if old_st is None or res.get("STATUS") == "OK":
+        """[v28.4] --remesh-hex 에서 새 방식 메시가 실패하면 예전 메시(파일·로그·상태)를 그대로 쓴다.
+        [v28.5] 새 메시가 예전 단면 방식(frontal)으로 내려갔는데 기존 메시가 줄 맞춘 단면(qqs)이면 기존 메시를 쓴다"""
+        if old_st is None:
             return res
+        if res.get("STATUS") == "OK":
+            new_sec = str(_gridhex_result(mesh_dir).get("section") or "")
+            old_sec = str(_gridhex_result(mesh_dir, "before_remesh_gridhex_console.log").get("section") or "")
+            if not (new_sec == "frontal" and old_sec.startswith("qqs")):
+                for name in keep_files:
+                    try:
+                        (mesh_dir / f"before_remesh_{name}").unlink()
+                    except OSError:
+                        pass
+                return res
+            res = dict(res, MESSAGE=f"새 메시가 예전 단면 방식(frontal)으로 내려감, 기존 메시는 {old_sec}")
         for name in keep_files:
             bak = mesh_dir / f"before_remesh_{name}"
             if bak.exists():
@@ -297,8 +315,13 @@ def _stage_mesh(cfg, m, es, tag_dir, force):
                     bak.unlink()
                 except OSError:
                     pass
+        try:       # 같은 메셔로 다음 --remesh-hex 때 또 해 보지 않게 표시
+            with open(mesh_dir / "gridhex_console.log", "a", encoding="utf-8") as fh:
+                fh.write(f"\nREMESH_TRIED {gridhex_style_now()} {time.strftime('%Y-%m-%d %H:%M')} (kept previous mesh)\n")
+        except OSError:
+            pass
         log(f"[{m['name']}] --remesh-hex : 새 방식으로 다시 메시하지 못함 ({res.get('MESSAGE', '')[:150]}) "
-            f"-> 예전 메시를 그대로 씀 (실패 로그 mesh/remesh_failed_gridhex_console.log)")
+            f"-> 예전 메시를 그대로 씀 (새로 해 본 로그 mesh/remesh_failed_gridhex_console.log)")
         return old_st
     if out_inp.exists() and not force:
         st = runners.read_kv(mesh_dir / "hm_status.txt")
@@ -332,7 +355,7 @@ def _stage_mesh(cfg, m, es, tag_dir, force):
                         except OSError:
                             pass
                 log(f"[{m['name']}] --remesh-hex : 이전 자동 헥사 메시는 예전 방식({old_style}) -> "
-                    f"새 방식({gridhex_style_now()}, 끝면/단면 무늬를 줄 맞춰 만듦)으로 다시 메시합니다")
+                    f"새 방식({gridhex_style_now()} : 줄 맞춘 단면, 요소 줄이 형상 테두리를 따라감)으로 다시 메시합니다")
         if eng_now == "hex" and st.get("STATUS") == "OK" and ok:
             return st
         if st.get("STATUS") == "OK" and ok and want_v10 and not str(st.get("ALGO", "")).startswith(("YL_V10", "GMSH", "ROBUST")):
@@ -403,12 +426,7 @@ def _stage_mesh(cfg, m, es, tag_dir, force):
                    if (hs or {}).get("GEOM_ONLY_HM") else ""))
             if memo_f.exists():
                 memo_f.unlink()
-            for name in keep_files:
-                try:
-                    (mesh_dir / f"before_remesh_{name}").unlink()
-                except OSError:
-                    pass
-            return gs
+            return keep_old_if_remesh(gs)
         log(f"[{m['name']}] 자동 헥사 실패 -> {gs.get('MESSAGE', '')}")
         for l in gs.get("LOG_TAIL", [])[-4:]:
             log(f"[{m['name']}]   grid| {l}")

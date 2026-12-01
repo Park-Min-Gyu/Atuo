@@ -37,6 +37,9 @@
   "section_size_factor": 2.0,
   "feature_angle": 30.0,
   "section_algo": "qqs",
+  "feature_walls": true,
+  "fine_mm": 1.0,
+  "_comment_v285": "[v28.5] feature_walls: CAD 의 날카로운 모서리선(링/립 테두리, 패드 윤곽, 보어 링 테두리)을 단면 메시에 심어 요소 줄이 형상 테두리를 따라가게 함. fine_mm: 둥근 면(필렛/모따기)이 있는 축 방향 구간은 축 방향 요소를 이 크기(mm)로 잘게, 나머지는 2 mm. 요소 수가 늘어남 (MID_POR 32 k -> 76 k). 0 이면 끔",
   "_comment": "자동 헥사 설정. section_size_factor 2 = 단면 요소 약 2 mm. 시도 순서 : [v28.4] 줄 맞춘 단면(section_algo qqs, gmsh 준정렬 사각형) 4 번 -> 예전 단면 2 mm -> 1.5 mm -> 오목 모서리 둥글게(1.5/2/1 mm) -> 기준 0.6 -> 1 mm. 좋은 결과가 나오면 바로 멈춤. 형상당 1~30 분. 결과 그림 mesh/<모델>_hexmesh.png. section_algo 를 frontal 로 하면 예전 단면 방식만 씀"
  },
  "gmsh_fallback": {

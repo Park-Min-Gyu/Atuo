@@ -1,8 +1,8 @@
 @echo off
 chcp 65001 >nul
 REM ============================================================================
-REM  [v28.4] Re-mesh old auto-hex (GRID_HEX) meshes with the new section mesher
-REM  (end faces / sections come out in aligned rows like a mapped mesh).
+REM  Re-mesh auto-hex (GRID_HEX) meshes made by an older mesher revision (v28.4+)
+REM  (aligned rows, rows follow the rim/edge lines, 1 mm at fillets: see hex_grid in config).
 REM  Only meshes are rebuilt here, Abaqus is NOT started.
 REM  After checking the new meshes in HyperMesh (auto_out\MODEL_Ep2p0\mesh\MODEL_hm.inp),
 REM  run run_all.bat as usual: models whose mesh changed are analysed again.
