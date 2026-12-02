@@ -210,6 +210,18 @@ def _hex_vol(x, c):
     return sum(_tet_vol(x, c[:, list(t)]) for t in HEX_TETS)
 
 
+def _hex_corner_sj(x, c):
+    """[v28.6] hex8 8 꼭짓점 각각의 scaled Jacobian (n, 8)"""
+    nb = [(1, 3, 4), (2, 0, 5), (3, 1, 6), (0, 2, 7), (7, 5, 0), (4, 6, 1), (5, 7, 2), (6, 4, 3)]
+    out = np.zeros((len(c), 8))
+    for k, (a, b, d) in enumerate(nb):
+        e1, e2, e3 = (x[c[:, a]] - x[c[:, k]], x[c[:, b]] - x[c[:, k]], x[c[:, d]] - x[c[:, k]])
+        det = np.einsum("ij,ij->i", e1, np.cross(e2, e3))
+        nrm = np.linalg.norm(e1, axis=1) * np.linalg.norm(e2, axis=1) * np.linalg.norm(e3, axis=1)
+        out[:, k] = det / np.maximum(nrm, 1e-300)
+    return out
+
+
 def hex_scaled_jacobian(x, c):
     """hex8 각 꼭짓점의 scaled Jacobian 중 최소 (정육면체 = 1, 0 이하 = 뒤집힘)"""
     # 꼭짓점마다 이웃 3 개 (오른손 순서)
@@ -294,9 +306,11 @@ def fix_orientation(m: Mesh) -> None:
         if (v <= 0).any():
             raise ValueError(f"보정 후에도 체적<=0 인 요소 {int((v <= 0).sum())}개")
     else:
-        # [v24] hex8 : 부피가 음수(거울상 순서)면 위/아래 면 순서를 뒤집어 바로잡음
-        v = _hex_vol(x, c)
-        neg = v < 0
+        # [v24] hex8 : 거울상 순서면 위/아래 면 순서를 뒤집어 바로잡음
+        # [v28.6] 거울상 판단은 8 꼭짓점 Jacobian 의 다수결로 한다. 예전에는 5-tet 부피의 부호로 판단했는데,
+        #         아주 얇고 조금 비틀린 정상 요소(꼭짓점 Jacobian 이 모두 양수)를 음수로 잘못 보고 뒤집어서
+        #         해석이 첫 증분에서 'nonpositive jacobian' 으로 멈췄다 (LHS 자동 헥사 요소 1 개)
+        neg = (_hex_corner_sj(x, c) < 0).sum(axis=1) >= 5
         if neg.any():
             c[neg] = c[neg][:, [0, 3, 2, 1, 4, 7, 6, 5]]
             m.note(f"음의 체적 hex {int(neg.sum())}개 절점 순서 반전")

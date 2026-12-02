@@ -41,7 +41,7 @@ if str(_HERE.parent) not in sys.path:
 GRID_EXT = {".stp", ".step", ".igs", ".iges", ".brep"}
 
 # [v28.4] 메시 모양(무늬)을 바꾸는 개정 표시. 파이프라인은 이것이 다른 예전 자동 헥사 메시를 --remesh-hex 일 때 다시 만든다
-GRIDHEX_STYLE = "v28.5-feat"
+GRIDHEX_STYLE = "v28.6-feat"
 
 DEFAULTS = {
     "deflection": 0.02,      # CAD 삼각형화 허용 오차 (mm)
@@ -2565,8 +2565,10 @@ def mesh(src, out_inp, h=2.0, opts=None, log=print, png=None) -> dict:
             fa = {"feat": True}
             if sec["fine"] and fine_mm:
                 fa["fine"] = fine_mm
+            # [v28.6] 칸 채움 기준 0.6 : 요소보다 얇은 단차/틈(LHS 패드 모서리의 0.75 mm 링 끝)을 억지로 따라가지 않음
             qf = [("sweep", {"thr": 0.5, "s2": 0.75 * f2, "algo": "qqs", **fa}),
                   ("sweep", {"thr": 0.5, "s2": 0.75 * f2, "algo": "qqs", "concave": True, **fa}),
+                  ("sweep", {"thr": 0.6, "s2": 0.75 * f2, "algo": "qqs", "concave": True, **fa}),
                   ("sweep", {"thr": 0.5, "s2": 0.625 * f2, "algo": "qqs", "concave": True, **fa})]
             if opts.get("selective_pillow", True):
                 qf = [("sweep", {"thr": 0.5, "s2": 0.75 * f2, "algo": "qqs", "pillow": "auto", **fa})] + qf
