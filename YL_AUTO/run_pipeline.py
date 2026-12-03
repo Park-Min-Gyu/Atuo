@@ -256,8 +256,15 @@ def gridhex_old_style(cfg, mesh_dir: Path) -> str:
             return ""
     except OSError:
         pass
-    old = str(_gridhex_result(mesh_dir).get("mesher") or "v28.3 이전")
-    return "" if old == now else old
+    res = _gridhex_result(mesh_dir)
+    old = str(res.get("mesher") or "v28.3 이전")
+    if old == now:
+        return ""
+    # [v28.7] 이미 형상 테두리선 단면(qqs+feat)으로 만든 메시는 메셔 숫자만 바뀌었다고 다시 만들지 않는다
+    #         (그 뒤 개정은 실패/예전 방식으로 내려가던 모델만 달라짐). 굳이 다시 하려면 --only 모델 --force
+    if "+feat" in str(res.get("section") or ""):
+        return ""
+    return old
 
 
 def mesh_ready(cfg, m, tag_dir: Path) -> bool:
