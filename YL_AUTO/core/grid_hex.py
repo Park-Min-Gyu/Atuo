@@ -41,7 +41,7 @@ if str(_HERE.parent) not in sys.path:
 GRID_EXT = {".stp", ".step", ".igs", ".iges", ".brep"}
 
 # [v28.4] 메시 모양(무늬)을 바꾸는 개정 표시. 파이프라인은 이것이 다른 예전 자동 헥사 메시를 --remesh-hex 일 때 다시 만든다
-GRIDHEX_STYLE = "v28.6-feat"
+GRIDHEX_STYLE = "v28.7-feat"
 
 DEFAULTS = {
     "deflection": 0.02,      # CAD 삼각형화 허용 오차 (mm)
@@ -2556,6 +2556,14 @@ def mesh(src, out_inp, h=2.0, opts=None, log=print, png=None) -> dict:
                 sec["fine"] = curved_axial_ranges(V, F, ax, h)
             except Exception as e:
                 log(f"둥근 면 구간 찾기 실패 ({type(e).__name__}: {e}) -> 축 방향은 {h} mm 그대로")
+            # [v28.7] 둥근/기운 면이 거의 전체 길이에 있으면(기운 벽, 원뿔 모양 등) 국부 세분이 아니라 전체 세분이 되어
+            #         요소 수가 2 배 이상 늘어난다 (Gearcase case02 : 151 k). 그런 형상은 축 방향 1 mm 를 쓰지 않는다
+            L = float(V[:, ax].max() - V[:, ax].min())
+            cover = sum(max(0.0, min(b, V[:, ax].max()) - max(a, V[:, ax].min())) for a, b in sec["fine"])
+            if sec["fine"] and L > 0 and cover > float(opts.get("fine_max_cover", 0.65)) * L:
+                log(f"둥근/기운 면 구간이 길이의 {100 * cover / L:.0f} % -> 전체를 잘게 하는 셈이라 축 방향 {fine_mm} mm 는 쓰지 않음 "
+                    f"(요소 수 폭증 방지, 테두리선은 그대로)")
+                sec["fine"] = []
         else:
             fine_mm = 0.0
         if sec["fwalls"] or sec["fine"]:
@@ -2586,18 +2594,26 @@ def mesh(src, out_inp, h=2.0, opts=None, log=print, png=None) -> dict:
         return (1 if good else 0, r["sj_min"] if good else -verr - (0.01 if lost(r) else 0.0))
 
     best, tried = None, []
+    done_keys = set()
     for k, (kind, att) in enumerate(attempts):
         ta = time.time()
         try:
             if kind == "sweep":
-                cc = bool(att.get("concave", opts.get("concave_smooth", False)))
-                SQa, CQa, ca, Pa = geom_ctx(cc)
-                if cc != bool(opts.get("concave_smooth", False)):
-                    P0 = geom_ctx(not cc)[3]
+                c0 = bool(opts.get("concave_smooth", False))
+                cc = bool(att.get("concave", c0))
+                if cc != c0:
+                    Pa, P0 = geom_ctx(cc)[3], geom_ctx(c0)[3]
                     if len(Pa["feat_v"]) == len(P0["feat_v"]) and Pa["n_patch"] == P0["n_patch"]:
-                        log(f"시도 {k + 1} 건너뜀 (오목한 날카로운 모서리가 없어 앞의 시도와 같음)")
-                        tried.append({"kind": kind, **att, "skipped": "same patches"})
-                        continue
+                        # [v28.7] 오목한 날카로운 모서리가 없으면 '오목 모서리 둥글게' 는 의미가 없으므로 보통 시도로 돌린다.
+                        #         예전에는 통째로 건너뛰어서 칸 채움 0.6 / 한 단계 잘게 같은 다른 조건까지 빠졌다 (Gearcase case02)
+                        cc = c0
+                key = (kind, cc, tuple(sorted((a, b) for a, b in att.items() if a != "concave")))
+                if key in done_keys:
+                    log(f"시도 {k + 1} 건너뜀 (오목한 날카로운 모서리가 없어 앞의 시도와 같음)")
+                    tried.append({"kind": kind, **att, "skipped": "same patches"})
+                    continue
+                done_keys.add(key)
+                SQa, CQa, ca, Pa = geom_ctx(cc)
                 r = _attempt_sweep(S, SQa, CQa, ca, ax, planes, h, att, opts, regions, walls, sec)
             else:
                 r = _attempt_cart(S, SQ, CQ, corners, ax, ctr, planes, h, att, opts)

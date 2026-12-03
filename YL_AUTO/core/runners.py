@@ -208,7 +208,7 @@ def run_grid_hex(g_cfg: dict, geom: Path, out_dir: Path, base: str, elem_size: f
     script = Path(__file__).resolve().parent / "grid_hex.py"
     opts = {k: g_cfg[k] for k in ("feature_angle", "max_attempts", "pillow_frac", "smooth_iters", "sj_accept", "sj_fail",
                                   "section_size_factor", "method", "section_algo", "selective_pillow", "shape_opt",
-                                  "feature_walls", "feature_sep", "fine_mm", "sj_accept_feat")
+                                  "feature_walls", "feature_sep", "fine_mm", "sj_accept_feat", "fine_max_cover")
             if k in g_cfg}
     cmd = [sys.executable, str(script), str(geom), str(tmp_inp), str(float(elem_size)), str(png), json.dumps(opts)]
     log_file = out_dir / "gridhex_console.log"
