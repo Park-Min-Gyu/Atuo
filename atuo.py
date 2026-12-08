@@ -1285,7 +1285,8 @@ def _win_catalog():
              note="Poetry 가상환경은 그대로 둠"))
     add(Spot("conda", "아나콘다(conda) 패키지 캐시",
              [b / x / "pkgs" for b in (H, L, PD) for x in CONDA_DIRS], kind="dev",
-             cmd=["conda", "clean", "--all", "-y"], fallback=False, note="설치된 환경은 그대로 둠"))
+             cmd=["conda", "clean", "--all", "-y"], fallback=False,
+             note="설치된 환경은 그대로 둠. 환경이 같이 쓰는 파일은 남아서 실제로 비는 양은 더 적을 수 있음"))
     add(Spot("npm", "npm 캐시", [L / "npm-cache"], kind="dev"))
     add(Spot("yarn", "Yarn 캐시", [L / "Yarn" / "Cache", L / "Yarn" / "Berry" / "cache"], kind="dev"))
     add(Spot("pnpm", "pnpm 저장소", [L / "pnpm" / "store", L / "pnpm-store"], kind="dev",
@@ -1375,7 +1376,8 @@ def _mac_catalog():
              note="기기를 다시 연결하면 다시 만들어짐"))
     add(Spot("npm", "npm 캐시", [H / ".npm" / "_cacache"], kind="dev"))
     add(Spot("conda", "아나콘다(conda) 패키지 캐시", [H / x / "pkgs" for x in CONDA_DIRS], kind="dev",
-             cmd=["conda", "clean", "--all", "-y"], fallback=False))
+             cmd=["conda", "clean", "--all", "-y"], fallback=False,
+             note="설치된 환경은 그대로 둠. 환경이 같이 쓰는 파일은 남아서 실제로 비는 양은 더 적을 수 있음"))
     add(Spot("nuget", "NuGet 패키지 캐시", [H / ".nuget" / "packages"], kind="dev"))
     _common_dev(H, S)
     add(Spot("archives", "Xcode 앱 보관 (Archives)", [dev / "Xcode" / "Archives"], kind="info",
@@ -1411,7 +1413,8 @@ def _linux_catalog():
     add(Spot("thumbs", "옛 썸네일", [H / ".thumbnails"]))
     add(Spot("npm", "npm 캐시", [H / ".npm" / "_cacache"], kind="dev"))
     add(Spot("conda", "아나콘다(conda) 패키지 캐시", [H / x / "pkgs" for x in CONDA_DIRS], kind="dev",
-             cmd=["conda", "clean", "--all", "-y"], fallback=False))
+             cmd=["conda", "clean", "--all", "-y"], fallback=False,
+             note="설치된 환경은 그대로 둠. 환경이 같이 쓰는 파일은 남아서 실제로 비는 양은 더 적을 수 있음"))
     add(Spot("nuget", "NuGet 패키지 캐시", [H / ".nuget" / "packages"], kind="dev"))
     _common_dev(H, S)
     for s in S:   # ~/.cache 아래 모델은 XDG 위치를 따른다
