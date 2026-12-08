@@ -1541,7 +1541,9 @@ VENV_NAMES = {".venv", "venv", "env"}
 VENV_MARKERS = ("requirements.txt", "requirements-dev.txt", "pyproject.toml", "setup.py", "Pipfile", "environment.yml")
 SKIP_DIRS = {"appdata", "library", "application data", "windows", "program files", "program files (x86)",
              "programdata", "system volume information", "recovery", "snap", "site-packages",
-             "onedrivetemp", "msocache", "windowsapps"}
+             "onedrivetemp", "msocache", "windowsapps", "node_modules"}
+# 이 파일·폴더가 있는 폴더는 설치된 프로그램(파이썬 가상환경, conda)이라 안쪽에서 사용자 파일을 찾지 않는다
+INSTALL_MARKERS = ("conda-meta", "pyvenv.cfg")
 BUNDLE_EXT = (".app", ".photoslibrary", ".framework", ".xcodeproj", ".bundle", ".musiclibrary", ".tvlibrary")
 
 # 해석(CAE) 프로그램 파일
@@ -1596,6 +1598,8 @@ class Finder:
         low = name.lower()
         if low.startswith((".", "$")) or low in SKIP_DIRS or low.endswith(BUNDLE_EXT):
             return 2, None
+        if low == "mod" and os.path.basename(fr.path).lower() == "pkg":
+            return 2, None  # Go 모듈 캐시 (go/pkg/mod)
         return 1, None
 
     def file(self, e, st, size, fr):
@@ -1676,6 +1680,8 @@ def walk(tasks, an=None, fd=None, devs=None, skip=()):
                 names = {x.name for x in entries}
                 if ".git" in names and _norm(fr.path) not in fd.roots:
                     fr.repo = True
+                if any(m in names for m in INSTALL_MARKERS) and _norm(fr.path) not in fd.roots:
+                    fr.scope = 2
             subdirs = []
             newest = 0.0
             for e in entries:
@@ -1789,12 +1795,24 @@ def _hash(path, limit=None):
     return h.hexdigest()
 
 
+def _hardlinked(path):
+    """다른 이름(하드 링크)이 더 있는 파일이면 True. 이런 파일은 하나를 치워도 공간이 늘지 않는다.
+    (Windows 의 scandir 은 링크 수를 알려 주지 않아서 os.stat 으로 다시 확인)"""
+    try:
+        return os.stat(path, follow_symlinks=False).st_nlink > 1
+    except OSError:
+        return True
+
+
 def find_dupes(pool, exclude=()):
     prog = Progress()
     groups = []
     todo = [(s, fs) for s, fs in pool.items() if len(fs) > 1]
     for i, (size, files) in enumerate(sorted(todo, key=lambda x: -x[0]), 1):
         files = [f for f in files if _norm(f[0]) not in exclude]
+        if len(files) < 2:
+            continue
+        files = [f for f in files if not _hardlinked(f[0])]
         if len(files) < 2:
             continue
         prog.show(f"중복 파일 확인 중 {i}/{len(todo)}")
@@ -2066,7 +2084,7 @@ def run_scan(opts, full=True):
     downloads = old_entries(ud["downloads"], opts.download_days)
     kakao = old_entries(kakao_dir, opts.download_days) if kakao_dir.is_dir() else []
     shown = fea_paths | {_norm(x["path"]) for x in downloads + kakao}
-    large = [x for x in fd.large if _norm(x["path"]) not in shown]
+    large = [x for x in fd.large if _norm(x["path"]) not in shown and not _hardlinked(x["path"])]
     dupes = find_dupes(fd.pool, fea_paths) if not opts.no_dupes else []
     r = {
         "full": full, "an": an, "fd": fd, "files": nfiles, "spots": spots,
@@ -2772,11 +2790,17 @@ def _wait_procs(names, what, timeout=3600):
     """names 프로그램들이 끝날 때까지 기다린다 (디스크 정리는 작업을 다른 프로그램에 넘기고 먼저 끝나기도 함)."""
     prog = Progress()
     t0 = time.time()
-    while time.time() - t0 < timeout:
-        if not running_processes() & names:
-            break
-        prog.show(f"{what} 끝나기를 기다리는 중… ({int(time.time() - t0) // 60}분 지남)", True)
-        time.sleep(5)
+    try:
+        while time.time() - t0 < timeout:
+            if not running_processes() & names:
+                break
+            prog.show(f"{what} 끝나기를 기다리는 중… ({int(time.time() - t0) // 60}분 지남, Ctrl+C: 기다리지 않고 계속)",
+                      True)
+            time.sleep(5)
+    except KeyboardInterrupt:
+        prog.done()
+        print(dim("   기다리지 않고 다음 단계로 넘어갑니다. (정리는 그 창에서 계속됩니다)"))
+        return
     prog.done()
 
 
@@ -3151,7 +3175,7 @@ def _fix_uninstall(cmd):
     """제거 명령 다듬기: 따옴표 없이 띄어쓰기가 있는 exe 경로에 따옴표를 붙이고,
     MsiExec /I (복구·제거 선택 창) 는 /X (제거) 로 바꾼다."""
     cmd = cmd.strip()
-    m = re.match(r"^(msiexec(?:\.exe)?)\s+/i\s*(\{[0-9A-Fa-f-]{36}\})(.*)$", cmd, re.I)
+    m = re.match(r"^((?:\S*\\)?msiexec(?:\.exe)?)\s+/i\s*(\{[0-9A-Fa-f-]{36}\})(.*)$", cmd, re.I)
     if m:
         return f"{m.group(1)} /X{m.group(2)}{m.group(3)}"
     if not cmd.startswith('"'):
@@ -3159,6 +3183,12 @@ def _fix_uninstall(cmd):
         if m and " " in m.group(1) and os.path.isfile(m.group(1)):
             return f'"{m.group(1)}"{m.group(2) or ""}'
     return cmd
+
+
+def run_uninstaller(cmd):
+    """Windows: 앱의 제거 명령을 실행하고 끝날 때까지 기다린다.
+    start 로 띄워야 창이 숨지 않고, 관리자 권한이 필요한 제거 프로그램이면 UAC 창도 뜬다."""
+    return subprocess.run('start "" /wait ' + cmd, shell=True).returncode
 
 
 def _apps_windows():
@@ -3291,7 +3321,7 @@ def cmd_apps(opts):
             elif "uninstall" in a:  # Windows: 그 앱의 공식 제거 프로그램을 띄움
                 print(dim("     제거 프로그램을 실행합니다. 창의 안내를 따라 주세요."))
                 try:
-                    subprocess.run(a["uninstall"], shell=True)
+                    run_uninstaller(a["uninstall"])
                     log("앱 제거 실행", a["name"], a["size"])
                 except OSError as e:
                     print(red(f"     실행 실패: {e}"))

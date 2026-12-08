@@ -10,6 +10,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -415,6 +416,23 @@ class TestArtifacts(Sandbox):
         self.assertNotIn(os.path.join("active", "node_modules"), stale)
         self.assertIn(os.path.join("active", "node_modules"), fresh)
 
+    def test_installed_packages_and_python_envs_are_left_alone(self):
+        # 홈 폴더에 설치한 Node.js: lib/node_modules/npm 은 프로젝트가 아니라 설치된 패키지
+        npm = self.home / "tools" / "node-v20" / "lib" / "node_modules" / "npm"
+        write(npm / "package.json", data="{}")
+        write(npm / "node_modules" / "abbrev" / "index.js", 50000)
+        # conda 와 가상환경 안의 파일은 '큰 파일'로 묻지 않음
+        write(self.home / "miniconda3" / "conda-meta" / "history", data="x")
+        write(self.home / "miniconda3" / "pkgs" / "big.conda", 2 * MB)
+        write(self.home / "work" / "env1" / "pyvenv.cfg", data="home = x")
+        write(self.home / "work" / "env1" / "lib" / "big.so", 2 * MB)
+        write(self.home / "go" / "pkg" / "mod" / "cache" / "big.zip", 2 * MB)
+        write(self.home / "Videos" / "big.mp4", 2 * MB)
+        age_tree(self.home, 90)
+        r = atuo.run_scan(options("--quick", "--no-dupes", "--min-size", "1"), full=False)
+        self.assertEqual(r["stale"], [])
+        self.assertEqual({os.path.basename(x["path"]) for x in r["large"]}, {"big.mp4"})
+
     def test_hidden_and_appdata_trees_are_ignored(self):
         ext = self.home / ".vscode" / "extensions" / "x"
         write(ext / "package.json", data="{}")
@@ -514,6 +532,16 @@ class TestDupes(Sandbox):
         self.assertEqual(len(r["dupes"]), 1)
         self.assertEqual(os.path.normcase(r["dupes"][0]["keep"]), os.path.normcase(a))
         self.assertEqual([os.path.normcase(p) for p in r["dupes"][0]["extra"]], [os.path.normcase(b)])
+
+    def test_hard_links_are_not_dupes(self):
+        a = write(self.home / "Documents" / "a.bin", data=os.urandom(MB + 100), days=30)
+        b = str(self.home / "Pictures" / "a-link.bin")
+        os.makedirs(os.path.dirname(b))
+        os.link(a, b)  # 같은 내용을 두 이름이 같이 씀: 하나를 치워도 공간이 늘지 않음
+        self.assertTrue(atuo._hardlinked(a))
+        self.assertEqual(atuo.find_dupes({MB + 100: [(a, 1.0), (b, 2.0)]}), [])
+        c = write(self.home / "Music" / "c.bin", data=read(a, "rb"), days=10)
+        self.assertFalse(atuo._hardlinked(c))
 
     def test_files_in_code_repos_are_not_dupes(self):
         same = os.urandom(MB + 100)
@@ -735,7 +763,16 @@ class TestWindowsReadOnly(unittest.TestCase):
         f = atuo._fix_uninstall
         guid = "{12345678-1234-1234-1234-123456789ABC}"
         self.assertEqual(f(f"MsiExec.exe /I{guid}"), f"MsiExec.exe /X{guid}")
+        self.assertEqual(f(f"C:\\Windows\\System32\\MsiExec.exe /I{guid}"),
+                         f"C:\\Windows\\System32\\MsiExec.exe /X{guid}")
         self.assertEqual(f('"C:\\x y\\u.exe" /S'), '"C:\\x y\\u.exe" /S')
+
+    def test_run_uninstaller_waits_and_passes_arguments(self):
+        tmp = tempfile.mkdtemp(prefix="atuo-test-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        out = os.path.join(tmp, "ran.txt")
+        atuo.run_uninstaller(f'"{sys.executable}" -c "open(r\'{out}\', \'w\').write(\'x\')"')
+        self.assertTrue(os.path.isfile(out))  # start /wait 가 끝날 때까지 기다렸는지
 
 
 if __name__ == "__main__":
