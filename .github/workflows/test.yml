@@ -1,0 +1,42 @@
+name: test
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            python: "3.8"
+          - os: windows-latest
+            python: "3.13"
+          - os: ubuntu-latest
+            python: "3.13"
+          - os: macos-latest
+            python: "3.13"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Unit tests (fake home folder only)
+        run: python -m unittest discover -s tests -v
+      - name: Quick scan of this runner (read-only)
+        run: python atuo.py scan --quick
+      - name: Full scan of this runner (read-only, for timing)
+        if: matrix.python != '3.8'
+        continue-on-error: true
+        timeout-minutes: 15
+        run: python atuo.py scan --no-dupes
