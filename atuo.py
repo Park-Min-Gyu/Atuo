@@ -1360,8 +1360,11 @@ def _mac_catalog():
         add(Spot(key, f"{name} 캐시", [path], close=close))
     add(Spot("caches", "앱 캐시", [caches], days=1,
              skip=("com.apple.", "cloudkit", "familycircle", "google", "microsoft edge", "firefox",
-                   "com.spotify.client"),
+                   "com.spotify.client", "jetbrains"),
              note="앱들이 다시 만듦 (Apple 기본 앱 캐시, 오늘 쓴 캐시는 건드리지 않음)"))
+    add(Spot("devcache", "개발 도구 캐시 (~/.cache)", [P["cache"]], days=1,
+             skip=MODEL_CACHES + ("jetbrains", "pypoetry", "ms-playwright"),
+             note="다시 만들어짐 (AI 모델, 오늘 쓴 캐시는 건드리지 않음)"))
     add(Spot("logs", "로그 파일", [lib / "Logs"], days=7))
     add(Spot("xcodedd", "Xcode 빌드 캐시 (DerivedData)", [dev / "Xcode" / "DerivedData"], close=("xcode",)))
     add(Spot("simcache", "iOS 시뮬레이터 캐시", [dev / "CoreSimulator" / "Caches"]))
@@ -1402,7 +1405,7 @@ def _linux_catalog():
                                   ("firefox", "Firefox", "mozilla", ("firefox", "firefox-bin"))):
         add(Spot(key, f"{name} 캐시", [cache / sub], close=close))
     add(Spot("cache", "앱 캐시 (~/.cache)", [cache], days=1,
-             skip=MODEL_CACHES + ("google-chrome", "chromium", "bravesoftware", "mozilla", "jetbrains",
+             skip=MODEL_CACHES + ("google", "chromium", "bravesoftware", "mozilla", "jetbrains",
                                   "pypoetry", "ms-playwright"),
              note="앱들이 다시 만듦 (AI 모델, 오늘 쓴 캐시는 건드리지 않음)"))
     add(Spot("thumbs", "옛 썸네일", [H / ".thumbnails"]))
@@ -2062,8 +2065,8 @@ def run_scan(opts, full=True):
     kakao_dir = ud["documents"] / "카카오톡 받은 파일"
     downloads = old_entries(ud["downloads"], opts.download_days)
     kakao = old_entries(kakao_dir, opts.download_days) if kakao_dir.is_dir() else []
-    big_down = {_norm(x["path"]) for x in downloads + kakao}
-    large = [x for x in fd.large if _norm(x["path"]) not in fea_paths | big_down]
+    shown = fea_paths | {_norm(x["path"]) for x in downloads + kakao}
+    large = [x for x in fd.large if _norm(x["path"]) not in shown]
     dupes = find_dupes(fd.pool, fea_paths) if not opts.no_dupes else []
     r = {
         "full": full, "an": an, "fd": fd, "files": nfiles, "spots": spots,
@@ -3339,6 +3342,31 @@ def cmd_memory(_opts=None):
 
 # ───────────────────────── 진입점 ─────────────────────────
 
+def run_safely(func, opts):
+    """명령 하나를 실행한다. 예상하지 못한 오류가 나도 메뉴로 돌아가고, 자세한 내용은 error.log 에 남긴다.
+    오류가 났으면 False 를 돌려준다."""
+    try:
+        func(opts)
+    except KeyboardInterrupt:
+        print("\n  중단했습니다.")
+    except Exception:
+        if os.environ.get("ATUO_DEBUG"):
+            raise
+        import traceback
+        text = traceback.format_exc()
+        try:
+            DATA_DIR.mkdir(parents=True, exist_ok=True)
+            with open(DATA_DIR / "error.log", "a", encoding="utf-8") as f:
+                f.write(f"--- {time.strftime('%Y-%m-%d %H:%M:%S')} Atuo {VERSION} {platform.platform()}\n{text}")
+        except OSError:
+            pass
+        print(red("\n  예상하지 못한 오류가 났습니다. 그때까지 한 작업은 그대로 남아 있습니다."))
+        print(dim("  " + text.strip().splitlines()[-1]))
+        print(dim(f"  자세한 내용: {DATA_DIR / 'error.log'}"))
+        return False
+    return True
+
+
 def menu(opts):
     actions = {"1": cmd_scan, "2": cmd_clean, "3": cmd_analyze, "4": cmd_system,
                "5": cmd_apps, "6": cmd_memory, "7": cmd_restore, "8": cmd_empty}
@@ -3361,7 +3389,7 @@ def menu(opts):
         if pick == "0":
             return
         if pick in actions:
-            actions[pick](opts)
+            run_safely(actions[pick], opts)
 
 
 def build_parser():
@@ -3388,8 +3416,10 @@ def main(argv=None):
         expired = purge_expired()
         if expired:
             print(dim(f"  보관 기간({KEEP_DAYS}일)이 지난 파일 {human(expired)} 을 삭제했습니다."))
-        {"menu": menu, "scan": cmd_scan, "clean": cmd_clean, "analyze": cmd_analyze, "system": cmd_system,
-         "apps": cmd_apps, "memory": cmd_memory, "restore": cmd_restore, "empty": cmd_empty}[opts.command](opts)
+        ok = run_safely({"menu": menu, "scan": cmd_scan, "clean": cmd_clean, "analyze": cmd_analyze,
+                         "system": cmd_system, "apps": cmd_apps, "memory": cmd_memory, "restore": cmd_restore,
+                         "empty": cmd_empty}[opts.command], opts)
+        return 0 if ok else 1
     finally:
         if opts.pause:
             try:
@@ -3401,8 +3431,9 @@ def main(argv=None):
 setup_paths()
 
 if __name__ == "__main__":
+    code = 0
     try:
-        main()
+        code = main()
     except KeyboardInterrupt:
         print("\n  중단했습니다.")
     except BrokenPipeError:  # 출력을 head 등으로 넘겼을 때
@@ -3410,3 +3441,4 @@ if __name__ == "__main__":
             os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
         except OSError:
             pass
+    sys.exit(code)

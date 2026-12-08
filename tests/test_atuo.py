@@ -20,6 +20,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+os.environ["ATUO_DEBUG"] = "1"   # 오류를 삼키지 말고 테스트 실패로 드러내기
 import atuo  # noqa: E402
 
 DAY = 86400
@@ -535,6 +536,11 @@ def build_home(home):
         write(atuo.P["local"] / "Google" / "Chrome" / "User Data" / "Default" / "Cache" / "Cache_Data" / "f", 30000)
         write(atuo.P["local"] / "Google" / "Chrome" / "User Data" / "Default" / "Bookmarks", data="{}")
         write(atuo.P["local"] / "Kakao" / "KakaoTalk" / "users" / "chat_data" / "db", 30000)
+    elif atuo.IS_MAC:
+        write(atuo.P["lib"] / "Caches" / "pip" / "http" / "a", 30000, 5)
+        write(atuo.P["lib"] / "Caches" / "com.apple.Safari" / "x", 30000, 5)   # Apple 기본 앱 캐시
+        write(atuo.P["cache"] / "huggingface" / "token", data="secret", days=5)
+        write(atuo.P["cache"] / "huggingface" / "hub" / "models--x" / "blob", 30000, 5)
     else:
         write(atuo.P["cache"] / "pip" / "http" / "a", 30000, 5)
         write(atuo.P["cache"] / "huggingface" / "token", data="secret", days=5)
@@ -562,8 +568,9 @@ class TestScan(Sandbox):
             chrome = [s for s in r["spots"] if s["spot"].key == "br-chrome.exe"][0]
             self.assertTrue(all("Bookmarks" not in p for p, _ in chrome["targets"]))
         else:
-            self.assertIn("cache", keys)
-            cache = [s for s in r["spots"] if s["spot"].key == "cache"][0]
+            key = "caches" if atuo.IS_MAC else "cache"
+            self.assertIn(key, keys)
+            cache = [s for s in r["spots"] if s["spot"].key == key][0]
             self.assertEqual([os.path.basename(p) for p, _ in cache["targets"]], ["pip"])
             hf = [s for s in r["spots"] if s["spot"].key == "hf"][0]
             self.assertEqual([os.path.basename(p) for p, _ in hf["targets"]], ["hub"])   # 로그인 정보는 남김
@@ -600,6 +607,10 @@ class TestScan(Sandbox):
             self.assertKept(atuo.P["temp"] / "fresh.tmp")
             self.assertKept(atuo.P["local"] / "Google" / "Chrome" / "User Data" / "Default" / "Bookmarks")
             self.assertKept(atuo.P["local"] / "Kakao" / "KakaoTalk" / "users" / "chat_data" / "db")
+        elif atuo.IS_MAC:
+            self.assertGone(atuo.P["lib"] / "Caches" / "pip")
+            self.assertKept(atuo.P["lib"] / "Caches" / "com.apple.Safari" / "x")
+            self.assertKept(atuo.P["cache"] / "huggingface" / "token")
         else:
             self.assertGone(atuo.P["cache"] / "pip")
             self.assertKept(atuo.P["cache"] / "huggingface" / "token")
