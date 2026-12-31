@@ -1,0 +1,122 @@
+{
+ "_comment": "Abaqus/ODB 추출 점검용(HyperMesh 불필요). 검증용 가상 부싱 메시 1개, 스웨징 0/-1 x Y,X 4개 Job",
+ "work_dir": "smoke_out",
+ "solver": "abaqus",
+ "odb_mode": "single",
+ "_odb_mode_comment": "single: 모델당 ODB 1개에 모든 스웨징 x 하중방향 (용량 절약) / separate: 예전처럼 Job 마다 ODB 1개",
+ "abaqus": {
+  "cmd": "auto",
+  "cpus": 4,
+  "max_parallel": 1,
+  "timeout_min": 60,
+  "version": "2021",
+  "start_menu_dir": "C:/ProgramData/Microsoft/Windows/Start Menu/Programs/Dassault Systemes SIMULIA Established Products 2021",
+  "_comment": "cmd: auto 면 start_menu_dir 바로가기 -> C:/SIMULIA/Commands/abaqus.bat -> abq2021.bat -> PATH 순으로 찾음. 못 찾으면 전체 경로 직접 입력"
+ },
+ "mesh": {
+  "elem_sizes": [
+   4.0
+  ],
+  "hex_elem_type": "C3D8RH",
+  "_comment_hex_elem_type": "[v30] 헥사 요소 타입. C3D8RH(기본) | C3D8 | C3D8H | C3D8R | C3D8IH | C3D8I. 고무는 거의 비압축성(포아송비가 0.5 에 가까움)이라 하이브리드(H) 가 붙은 C3D8RH 가 기본. 바꾸면 메시는 그대로 두고 요소 타입만 바꿔 다시 해석함. 한 번만 바꿔 볼 때는 run_hex.bat --elem C3D8 --work auto_out_C3D8",
+  "elem_type": "C3D10H",
+  "upgrade_tet4": true,
+  "fixed_size": true,
+  "_comment_fixed_size": "true: 요소크기 완전 고정 (단순 메시 x0.7 재시도 안 함, Tetra 내부 성장률 1.0, gmsh 최소=최대). false: 예전처럼 크기를 줄여 가며 재시도",
+  "repair_quality": true,
+  "mesher": "hypermesh",
+  "_comment_v14": "repair_quality: 납작한 Tetra 자동 보정. mesher: hypermesh | gmsh (gmsh 는 pip install gmsh 필요, 품질이 더 좋은 편)",
+  "min_elems": 50
+ },
+ "geometry": {
+  "axis": "auto",
+  "shape_mode": "general",
+  "center": "auto",
+  "swage_mode": "auto",
+  "outer_mode": "hull",
+  "inner_tol_mm": 0.5,
+  "outer_tol_mm": 0.5,
+  "normal_cos_min": 0.6
+ },
+ "materials": {
+  "FJ5045": {
+   "_comment": "연구실 고무 물성. 숫자는 공개 저장소에 올리지 않고 이 파일에만 둔다 (만드는 법 : 사용설명서 8-1). 실험데이터 피팅 결과가 나오면 그 파일을 바꾼다",
+   "file": "materials/FJ5045.json"
+  },
+  "TEST_RUBBER": {
+   "test_data": {
+    "uniaxial": "materials/TEST_RUBBER_uniaxial.csv",
+    "biaxial": "materials/TEST_RUBBER_biaxial.csv",
+    "planar": "materials/TEST_RUBBER_planar.csv"
+   },
+   "bulk_modulus": 2000.0
+  }
+ },
+ "default_material": "FJ5045",
+ "models": [
+  {
+   "name": "BUSH_PLAIN",
+   "file": "test/models/BUSH_PLAIN_axisZ.inp"
+  }
+ ],
+ "swaging_mm": [
+  0,
+  -1
+ ],
+ "load": {
+  "directions": [
+   "Y",
+   "X"
+  ],
+  "amplitude_mm": {
+   "X": 2.0,
+   "Y": 2.0,
+   "Z": 2.0
+  },
+  "signs": [
+   1
+  ]
+ },
+ "steps": {
+  "swage_inc": [
+   0.1,
+   1.0,
+   1e-08,
+   0.25
+  ],
+  "load_inc": [
+   0.05,
+   1.0,
+   1e-08,
+   0.1
+  ],
+  "max_inc": 2000,
+  "field_freq": 5
+ },
+ "inner_constraint": "rigid_body",
+ "_inner_constraint_comment": "rigid_body: *Rigid Body, ref node=LOAD_RP, tie nset=INNER (연구실 기존 방식) / coupling: *Coupling+*Kinematic",
+ "hypermesh": {
+  "exe": "auto",
+  "start_menu_dir": "C:/ProgramData/Microsoft/Windows/Start Menu/Programs/Altair 2019",
+  "_comment": "exe: auto 면 start_menu_dir 바로가기 -> C:/Program Files/Altair/2019/hm/bin/win64/hmbatch.exe 순으로 찾음. 못 찾으면 전체 경로 직접 입력",
+  "engine": "v10",
+  "hex_tcl": "hypermesh/YL_HEX/YL_HEX_V6_PURE_2mm.tcl",
+  "hex_elem_type": "C3D8H",
+  "v10_ps1": "hypermesh/YL_V10/YL_V10.ps1",
+  "v10_aspect": 5.0,
+  "v10_v8_fallback": true,
+  "v10_fillet_rows": "altair",
+  "v10_then_v5": false,
+  "_comment_engine": "smoketest 는 Tetra 시험 메시(.inp)로 Abaqus 만 점검하므로 v10. 실제 실행 설정(config_abaqus.json)은 hex",
+  "tcl": "hypermesh/YL_V5_batch.tcl",
+  "args": [
+   "-tcl"
+  ],
+  "timeout_min": 60,
+  "defeature": true,
+  "small_w_ratio": 0.25,
+  "small_maxlen_ratio": 5.0,
+  "tet_min_ratio": 0.25,
+  "_comment_v8": "defeature: 폭<small_w_ratio*요소크기 이고 최대모서리<small_maxlen_ratio*요소크기 인 작은 면(양각 글자 등)의 모서리를 suppress 해서 무시. tet_min_ratio: Tetra 수 >= 이 비율*표면Tria 수 여야 메시 합격"
+ }
+}

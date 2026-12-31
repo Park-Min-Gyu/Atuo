@@ -1,0 +1,183 @@
+{
+ "_comment": "연구실 PC 실사용 설정. 경로만 본인 PC에 맞게 고치면 됩니다. 상대경로는 이 파일 위치 기준.",
+ "work_dir": "auto_out",
+ "solver": "abaqus",
+ "odb_mode": "single",
+ "_odb_mode_comment": "single: 모델당 ODB 1개에 모든 스웨징 x 하중방향 (용량 절약) / separate: 예전처럼 Job 마다 ODB 1개",
+ "hypermesh": {
+  "exe": "auto",
+  "args": [
+   "-tcl"
+  ],
+  "engine": "hex",
+  "hex_tcl": "hypermesh/YL_HEX/YL_HEX_V6_PURE_2mm.tcl",
+  "hex_auto": true,
+  "hex_first": "auto",
+  "_comment_hex_auto": "[v30] hex_auto true(기본) : 자동 헥사(core/grid_hex.py) 사용. 축 방향으로 내려다본 단면을 사각형 메시로 만들어 축 방향으로 쌓고, 겉면에 경계층 헥사를 넣어 CAD 에 맞춤. 블록 분할 불필요, 테트라 안 씀. 솔리드가 여러 개(스너버 등)면 가장 큰 고무 본체만 메시. hex_first : auto(기본, 자동 헥사 먼저, 안 되면 HyperMesh SolidMap. 솔리드가 여러 개인 STEP 은 SolidMap 먼저) | solidmap(항상 SolidMap 먼저, v29 까지의 순서)",
+  "_comment_hex": "헥사 전용 : 자동 헥사와 YL_HEX_V6 (HyperMesh SolidMap, 2.0 mm 고정) 만 사용. 헥사가 안 되는 모델은 Tetra 로 바꾸지 않고 실패로 끝남. 요소 타입은 아래 mesh.hex_elem_type. Tetra 로 돌리고 싶을 때만 engine 을 v10 으로",
+  "v10_ps1": "hypermesh/YL_V10/YL_V10.ps1",
+  "v10_aspect": 5.0,
+  "v10_v8_fallback": true,
+  "v10_fillet_rows": "altair",
+  "v10_then_v5": false,
+  "_comment_engine": "engine: hex (헥사 전용, 기본) | v10 (Tetra : YL_V10 -> gmsh -> TetWild) | v5 (예전 엔진)",
+  "tcl": "hypermesh/YL_V5_batch.tcl",
+  "timeout_min": 60,
+  "start_menu_dir": "C:/ProgramData/Microsoft/Windows/Start Menu/Programs/Altair 2019",
+  "_comment": "exe: auto 면 start_menu_dir 바로가기 -> C:/Program Files/Altair/2019/hm/bin/win64/hmbatch.exe 순으로 찾음. 못 찾으면 전체 경로 직접 입력",
+  "defeature": true,
+  "small_w_ratio": 0.25,
+  "small_maxlen_ratio": 5.0,
+  "tet_min_ratio": 0.25,
+  "_comment_v8": "defeature: 폭<small_w_ratio*요소크기 이고 최대모서리<small_maxlen_ratio*요소크기 인 작은 면(양각 글자 등)의 모서리를 suppress 해서 무시. tet_min_ratio: Tetra 수 >= 이 비율*표면Tria 수 여야 메시 합격"
+ },
+ "hex_grid": {
+  "timeout_min": 120,
+  "section_size_factor": 2.0,
+  "round_deg": 30.0,
+  "fine_mm": 1.0,
+  "feature_angle": 30.0,
+  "sj_accept": 0.2,
+  "sj_good": 0.5,
+  "max_attempts": 8,
+  "_comment": "[v30] 자동 헥사 설정. section_size_factor : 단면 요소 크기 배율, 작을수록 촘촘함 (2 = 단면 요소 약 1.5 mm, 1.6 이면 요소 수 약 1.2 배). round_deg : 둥근 곳에서 요소 변 하나가 도는 각도의 한도(도), 30 = 90 도 필렛에 요소 3 개쯤, 40 이면 요소 수가 대체로 10~20 % 줄고 필렛이 각져 보임. fine_mm : 둥근 면(필렛, 모따기)이 있는 높이 구간의 층 두께 mm, 나머지는 2 mm (0 이면 끔). feature_angle : 이 각도(도)보다 크게 꺾이는 모서리에만 요소 줄을 맞춤. sj_accept : 최소 scaled Jacobian 이 이보다 낮으면 조건을 바꿔 다시 시도 (max_attempts 번까지, 대부분 첫 시도에 통과. 형상당 1~3 분). sj_good : 통과했어도 최소 scaled Jacobian 이 이보다 낮으면 두 번까지 더 해 보고 가장 좋은 메시를 씀 (0 이면 끔). 끝까지 안 되면 예전 v28.7 방식으로 한 번 더 (10~30 분). 더 있는 항목은 core/grid_hex.py 의 DEFAULTS. 결과 그림 mesh/<모델>_hexmesh.png"
+ },
+ "gmsh_fallback": {
+  "enabled": true,
+  "size_min_ratio": 0.15,
+  "timeout_min": 30,
+  "_comment": "HyperMesh 메시가 끝까지 실패하면 gmsh 로 대신 메시 (pip install gmsh 필요, 없으면 건너뜀). size_min_ratio: 최소 요소크기 = 요소크기 x 이 값. 쓰기 싫으면 enabled: false"
+ },
+ "robust_fallback": {
+  "enabled": true,
+  "envelope_mm": 0.05,
+  "stop_energy": 20.0,
+  "timeout_min": 90,
+  "_comment": "HyperMesh(YL_V10) 와 gmsh 가 모두 실패한 깨진 CAD 용 최후의 메셔 (TetWild). pip install wildmeshing cadquery-ocp 필요, 없으면 건너뜀. envelope_mm: 결과 표면이 CAD 표면에서 벗어나도 되는 거리"
+ },
+ "abaqus": {
+  "cmd": "auto",
+  "cpus": 4,
+  "max_parallel": 1,
+  "timeout_min": 180,
+  "_comment": "cmd: auto 면 start_menu_dir 바로가기 -> C:/SIMULIA/Commands/abaqus.bat -> abq2021.bat -> PATH 순으로 찾음. 못 찾으면 전체 경로 직접 입력",
+  "version": "2021",
+  "start_menu_dir": "C:/ProgramData/Microsoft/Windows/Start Menu/Programs/Dassault Systemes SIMULIA Established Products 2021"
+ },
+ "mesh": {
+  "elem_sizes": [
+   2.0
+  ],
+  "hex_elem_type": "C3D8RH",
+  "_comment_hex_elem_type": "[v30] 헥사 요소 타입. C3D8RH(기본) | C3D8 | C3D8H | C3D8R | C3D8IH | C3D8I. 고무는 거의 비압축성(포아송비가 0.5 에 가까움)이라 하이브리드(H) 가 붙은 C3D8RH 가 기본. 바꾸면 메시는 그대로 두고 요소 타입만 바꿔 다시 해석함. 한 번만 바꿔 볼 때는 run_hex.bat --elem C3D8 --work auto_out_C3D8",
+  "elem_type": "C3D10H",
+  "upgrade_tet4": true,
+  "fixed_size": true,
+  "_comment_fixed_size": "true: 요소크기 완전 고정 (단순 메시 x0.7 재시도 안 함, Tetra 내부 성장률 1.0, gmsh 최소=최대). false: 예전처럼 크기를 줄여 가며 재시도",
+  "repair_quality": true,
+  "mesher": "hypermesh",
+  "_comment_v14": "repair_quality: 납작한 Tetra 자동 보정. mesher: hypermesh | gmsh (gmsh 는 pip install gmsh 필요, 품질이 더 좋은 편)",
+  "min_elems": 50
+ },
+ "geometry": {
+  "axis": "auto",
+  "shape_mode": "general",
+  "center": "auto",
+  "swage_mode": "auto",
+  "outer_mode": "hull",
+  "inner_tol_mm": 0.5,
+  "outer_tol_mm": 0.5,
+  "normal_cos_min": 0.6,
+  "outer_span": "sleeve",
+  "partial_model": "mirror",
+  "_comment_v30": "[v30] 헥사에만 적용. outer_span: sleeve(바깥 슬리브 원통이 실제로 닿는 높이까지만 OUTER, 끝의 스토퍼 패드는 뺌) | all(예전처럼 바깥 반경에 가까운 면 전부). partial_model: mirror(1/2, 1/4 로 잘라 그린 CAD 는 거울로 펼쳐 온전한 부싱으로) | keep(그대로 둠)",
+  "_comment": "shape_mode: general(임의 형상, 관통 구멍으로 축/원점/INNER/OUTER 자동) | cylinder(예전 원통 방식). axis: auto|X|Y|Z. center: auto(보어 중심을 0,0,0 으로) | none | bbox. swage_mode: auto(원형=반경, 비원형=법선) | radial | normal"
+ },
+ "materials": {
+  "FJ5045": {
+   "_comment": "연구실 고무 물성. 숫자는 공개 저장소에 올리지 않고 이 파일에만 둔다 (만드는 법 : 사용설명서 8-1). 실험데이터 피팅 결과가 나오면 그 파일을 바꾼다",
+   "file": "materials/FJ5045.json"
+  },
+  "MY_RUBBER": {
+   "_comment": "방법1) 시험데이터 -> Python 이 Ogden N=3 피팅. 아래 csv 는 '가상 데이터'이므로 실제 시험값으로 교체",
+   "test_data": {
+    "uniaxial": "materials/TEST_RUBBER_uniaxial.csv",
+    "biaxial": "materials/TEST_RUBBER_biaxial.csv",
+    "planar": "materials/TEST_RUBBER_planar.csv"
+   },
+   "stable_range": [
+    0.2,
+    5.0
+   ],
+   "bulk_modulus": 2000.0
+  },
+  "_EXAMPLE_GIVEN_COEFFS": {
+   "_comment": "방법2) 계수를 이미 알고 있으면 이렇게 (Abaqus 정의 mu_i, alpha_i). 값은 예시 자리표시자",
+   "ogden3": {
+    "mu": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "alpha": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "D": [
+    0.001,
+    0.0,
+    0.0
+   ]
+  }
+ },
+ "default_material": "FJ5045",
+ "models_glob": "models/*",
+ "models": [],
+ "swaging_mm": [
+  0,
+  1,
+  2,
+  -1,
+  -2
+ ],
+ "swaging_outward_positive": true,
+ "load": {
+  "directions": [
+   "X",
+   "Y",
+   "Z"
+  ],
+  "amplitude_mm": {
+   "X": 2.0,
+   "Y": 2.0,
+   "Z": 2.0
+  },
+  "signs": [
+   1
+  ]
+ },
+ "steps": {
+  "swage_inc": [
+   0.1,
+   1.0,
+   1e-08,
+   0.25
+  ],
+  "load_inc": [
+   0.02,
+   1.0,
+   1e-08,
+   0.05
+  ],
+  "max_inc": 2000,
+  "field_freq": 5
+ },
+ "lab_aliases": true,
+ "qc": {
+  "symmetry_tol": 0.1
+ },
+ "inner_constraint": "rigid_body",
+ "_inner_constraint_comment": "rigid_body: *Rigid Body, ref node=LOAD_RP, tie nset=INNER (연구실 기존 방식) / coupling: *Coupling+*Kinematic"
+}

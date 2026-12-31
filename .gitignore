@@ -1,0 +1,26 @@
+__pycache__/
+*.pyc
+
+# 부품 형상, 고무 물성값, 해석 결과는 공개 저장소에 올리지 않는다
+*.stp
+*.step
+*.STEP
+*.igs
+*.iges
+*.CATPart
+*.x_t
+*.hm
+*.odb
+YL_AUTO/materials/*
+!YL_AUTO/materials/TEST_RUBBER_*.csv
+YL_AUTO/models/*
+!YL_AUTO/models/여기에_CAD_넣기.txt
+YL_MESH_SETS/models/*
+!YL_MESH_SETS/models/여기에_CAD_넣기.txt
+YL_MESH_SETS/out/
+YL_AUTO/prebuilt_mesh/
+YL_AUTO/morph_demo/
+YL_AUTO/morph_template.inp
+YL_AUTO/auto_out*/
+YL_AUTO/smoke_out/
+YL_AUTO/test/out_ccx_FJ5045/
